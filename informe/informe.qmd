@@ -7,7 +7,10 @@ editor: visual
 # Preparación del entorno
 
 ```{r}
-#Cargar las librerias
+#| message: false
+#| warning: false
+#| 
+# Cargar librerias
 library(dplyr)
 library(lubridate)
 library(tidyverse)
@@ -23,7 +26,25 @@ library(tsibble)
 library(fable)
 library(fabletools)
 library(feasts)
+library(knitr)
+
+options(OutDec = ",", knitr.kable.NA = "")
+
+num <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",",
+                                  big.mark = ".")
+valor_p <- function(p) ifelse(p < 0.0001, "< 0,0001", num(p, 4))
+tabla_coef <- function(fit) {
+  tc <- tabla_coeficientes(fit)
+  tc$Valor_p <- valor_p(tc$Valor_p)
+  tc
+}
+mes_texto <- function(f) {
+  meses <- c("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
+             "agosto", "septiembre", "octubre", "noviembre", "diciembre")
+  paste(meses[month(f)], "de", year(f))
+}
 ```
+
 
 ```{r}
 # Cargar funciones
@@ -32,7 +53,10 @@ source("01-graficos.R")
 source("02-interpolacion.R")
 source("03-transformacion.R")
 source("04-diferenciacion.R")
+source("division.R")
+source("validacion.R")
 ```
+
 
 # Lectura y preparación de los datos
 
@@ -596,620 +620,326 @@ pairwise.wilcox.test(base$ventas_mill, base$periodo,
 ```
 
 :::::: panel-tabset
-# Imputación de marzo a agosto de 2020
 
-::: panel-tabset
-## Serie Nacional
+# División de los datos
+
+## Entrenamiento y validación
 
 ```{r}
-base_filtrada <- read.csv("base_filtrada.csv")
+base_filtrada <- read.csv("../datos/base_filtrada.csv")
 
-base_filtrada <- imputar_2020(base_filtrada, "total")
-base_filtrada <- imputar_2020(base_filtrada, "ventas_mill")
+obs <- base_filtrada |>
+  mutate(fecha = yearmonth(make_date(anio, mes, 1)))
+div <- dividir_datos(obs)
 
-# Ya no hay ceros, así que NO se suma ninguna constante.
-# Box-Cox exige valores estrictamente positivos:
-stopifnot(all(base_filtrada$total > 0),
-          all(base_filtrada$ventas_mill > 0))
+entrenamiento_nacional <- as.data.frame(div$entren)
+validacion_nacional <- div$serie |> filter(fecha > div$t1_mes)
 
-write.csv(base_filtrada, "base_filtrada_ajustada.csv", row.names = FALSE)
+fecha_ent <- as.Date(entrenamiento_nacional$fecha)
 ```
 
-## 14 Loterías
+La serie nacional tiene `r nrow(div$serie)` meses, de `r mes_texto(as.Date(div$serie$fecha[1]))` a `r mes_texto(as.Date(div$serie$fecha[nrow(div$serie)]))`. La función `dividir_datos` deja 25 orígenes de pronóstico y 6 meses al final, de modo que el entrenamiento va de `r mes_texto(fecha_ent[1])` a `r mes_texto(as.Date(div$t1_mes))` (`r div$t1` meses). Todas las decisiones de este documento (el tratamiento de 2020, la transformación, los órdenes de diferenciación, la identificación, la estimación y el diagnóstico) se toman solo con el entrenamiento. Las `r nrow(validacion_nacional)` observaciones posteriores se reservan para la validación.
+
+## Covariable: número de sorteos
 
 ```{r}
-ventas_por_loteria_mes <- read.csv("ventas_por_loteria_mes.csv")
+entrenamiento_nacional$sorteos <- contar_sorteos(entrenamiento_nacional$anio,
+                                                 entrenamiento_nacional$mes)
+frecuencia_sorteos <- as.data.frame(table(entrenamiento_nacional$sorteos))
+```
 
-# Cuántos ceros o NA hay por lotería ANTES de imputar (debería ser solo abril 2020)
-print(aggregate(ventas ~ loteria, data = ventas_por_loteria_mes,
-                FUN = function(v) sum(v == 0 | is.na(v))))
+```{r}
+#| label: tbl-sorteos
+#| tbl-cap: "Número de meses del entrenamiento según el número de sorteos ordinarios."
+kable(t(setNames(frecuencia_sorteos$Freq, frecuencia_sorteos$Var1)), align = "r")
+```
 
-ventas_por_loteria_mes <- do.call(
-  rbind,
-  lapply(split(ventas_por_loteria_mes, ventas_por_loteria_mes$loteria),
-         imputar_2020, col = "ventas")
+El número de sorteos ordinarios de cada mes, $c_t$, se obtiene contando cuántas veces cae en el mes el día fijo de juego de cada una de las 14 loterías (`contar_sorteos`). En el entrenamiento toma valores entre `r min(entrenamiento_nacional$sorteos)` y `r max(entrenamiento_nacional$sorteos)` (@tbl-sorteos). Su variación depende solo del calendario: un mes con un viernes adicional, por ejemplo, tiene tres sorteos más, los de Medellín, Santander y Risaralda. Como los días de juego se fijan antes de cada año, $c_t$ se conoce para los meses que se pronostican. La covariable entra al modelo como regresor, junto con las variables de intervención de la sección siguiente, en la matriz $X$.
+
+# Tratamiento de marzo a agosto de 2020
+
+## Periodo afectado
+
+```{r}
+y_obs <- entrenamiento_nacional$ventas_mill
+
+razon <- data.frame(
+  Mes = c("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct",
+          "nov", "dic"),
+  Razon = y_obs[year(fecha_ent) == 2020] / y_obs[year(fecha_ent) == 2019]
 )
-
-stopifnot(all(ventas_por_loteria_mes$ventas > 0))
-
-dir.create("Loterias_ajustadas", showWarnings = FALSE)
-
-for (l in unique(ventas_por_loteria_mes$loteria)) {
-  write.csv(
-    subset(ventas_por_loteria_mes, loteria == l),
-    paste0("Loterias_ajustadas/", gsub(" ", "_", l), ".csv"),
-    row.names = FALSE
-  )
-}
 ```
-:::
-
-# Paso 1: Graficar las series, ACF y PACF
-
-::: panel-tabset
-## Serie Nacional
 
 ```{r}
-# Leer serie
+#| label: tbl-razon
+#| tbl-cap: "Ventas nacionales de 2020 frente al mismo mes de 2019."
+kable(t(setNames(round(razon$Razon, 2), razon$Mes)), align = "r")
+```
+
+La suspensión de los sorteos (Acuerdo 541 de 2020, vigente desde el 24 de marzo) deja abril de 2020 sin ventas y afecta los meses vecinos. La @tbl-razon muestra que las ventas de marzo fueron el `r num(100 * razon$Razon[3], 0)` % de las de marzo de 2019, las de mayo el `r num(100 * razon$Razon[5], 0)` % y las de junio a agosto entre el `r num(100 * min(razon$Razon[6:8]), 0)` % y el `r num(100 * max(razon$Razon[6:8]), 0)` %. Desde septiembre la razón vuelve a valores cercanos a 1. Por eso el periodo afectado es de marzo a agosto de 2020.
+
+## Variables de intervención y matriz de regresores
+
+```{r}
+meses_2020 <- as.Date(c("2020-03-01", "2020-05-01", "2020-06-01",
+                        "2020-07-01", "2020-08-01"))
+
+X <- construir_regresores(fecha_ent, entrenamiento_nacional$sorteos, meses_2020)
+```
+
+```{r}
+#| label: tbl-regresores
+#| tbl-cap: "Matriz de regresores $X$ entre febrero y septiembre de 2020."
+filas_2020 <- fecha_ent >= as.Date("2020-02-01") & fecha_ent <= as.Date("2020-09-01")
+kable(data.frame(Mes = sapply(fecha_ent[filas_2020], mes_texto),
+                 Ventas = y_obs[filas_2020], X[filas_2020, ], check.names = FALSE),
+      row.names = FALSE, digits = 1)
+```
+
+Estos meses se tratan con un análisis de intervención (Box y Tiao, 1975) y no con imputación. Abril de 2020 entra al modelo como dato faltante: su cero no es un nivel de ventas sino la ausencia de sorteos, y además no admite la transformación de Box-Cox. El filtro de Kalman calcula la verosimilitud sin ese mes. Marzo, mayo, junio, julio y agosto conservan su valor observado y entran con una variable de pulso cada uno ($P_t^{(j)} = 1$ en el mes $j$ y 0 en los demás). El coeficiente de cada pulso estima cuánto cayeron las ventas ese mes frente a lo que el modelo esperaba. Así se estima el efecto de la interrupción, que es uno de los productos del objetivo específico 1, en lugar de borrarlo.
+
+La matriz $X$ reúne la covariable $c_t$ y los cinco pulsos (@tbl-regresores). Es la misma en todo el documento: entra en el perfil de verosimilitud de $\lambda$ (paso 2), en los errores de la regresión que se usan para identificar (paso 5) y en la estimación de todos los candidatos.
+
+## Serie auxiliar para gráficos y pruebas
+
+```{r}
+afectados <- which(fecha_ent >= as.Date("2020-03-01") &
+                   fecha_ent <= as.Date("2020-08-01"))
+
+y_aux <- preparar_diagnostico(y_obs, afectados)
+```
+
+Los gráficos de los pasos 1 a 4 y las pruebas de raíz unitaria necesitan una serie completa. Para ellos se usa una copia auxiliar en la que esos seis meses se reemplazan por una interpolación estacional (`preparar_diagnostico`, que usa `na.interp`). Esta copia no se usa para estimar el modelo.
+
+# Paso 1: Graficar la serie, ACF y PACF
+
+```{r}
+#| label: fig-paso1
+#| fig-cap: "Ventas mensuales nacionales en el entrenamiento (la franja marca marzo a agosto de 2020) y ACF y PACF de la serie auxiliar."
+#| fig-width: 10
+#| fig-height: 5
 serie_nacional <- leer_serie(
-  "base_filtrada_ajustada.csv",
-  fuente = "Ventas mensuales de lotería",
-  unidad = "millones de pesos"
+  entrenamiento_nacional,
+  fuente = "Coljuegos",
+  unidad = "millones de pesos",
+  permitir_na = TRUE
 )
 
-# Graficar serie
-grafico_nal <- graficar_serie(
-  serie_nacional,
-  "Ventas mensuales de lotería"
-)
+serie_aux <- serie_nacional
+serie_aux$y <- as.numeric(y_aux)
 
-# Calcular ACF y PACF
-resultado_cor_nal <- graficar_correlaciones(
-  serie_nacional$y,
-  m = 24
-)
+tramo <- (min(afectados) - 1):(max(afectados) + 1)   # febrero a septiembre de 2020
 
-# Panel de diagnóstico
-panel_nal <- panel_diagnostico(
-  grafico_nal,
-  resultado_cor_nal
-)
+grafico_nal <- graficar_serie(serie_aux, "Ventas mensuales de lotería") +
+  geom_line(data = serie_aux[tramo, ], aes(x = fecha, y = y),
+            color = "purple", linewidth = 0.7) +
+  annotate("rect", xmin = as.Date("2020-03-01"), xmax = as.Date("2020-08-01"),
+           ymin = -Inf, ymax = Inf, alpha = 0.15)
 
-panel_nal
+resultado_cor_nal <- graficar_correlaciones(y_aux, m = 36)
+
+panel_diagnostico(grafico_nal, resultado_cor_nal)
 ```
 
-La serie de ventas mensuales de lotería presenta una clara tendencia a lo largo del tiempo, con un crecimiento más pronunciado y acelerado a partir de 2021. Asimismo, se observa una fuerte estacionalidad caracterizada por picos anuales recurrentes y muy elevados hacia el cierre de cada periodo. En cuanto a la estacionariedad, la serie es no estacionaria, ya que su media no es constante y la ACF decae de manera muy lenta.Por último, es importante mencionar que el valor mínimo en la pronunciada caída de 2020 no es cero, sino uno, debido a que se le sumó un millón a la variable original total y, al estar expresada en millones (ventas_mill), se tradujo en sumarle 1 a la escala del gráfico.
-
-## 14 Loterías
-
-```{r}
-archivos <- list.files(
-  "Loterias_ajustadas",
-  pattern = "\\.csv$",
-  full.names = TRUE
-)
-
-paneles <- list()
-
-for (i in seq_along(archivos)) {
-  
-  nombre <- tools::file_path_sans_ext(basename(archivos[i]))
-  
-  paneles[[nombre]] <- diagnostico_loteria(
-    archivos[i],
-    nombre
-  )
-}
-
-paneles
-```
-
-Todas las loterías presentan tendencia, caracterizada por un crecimiento moderado antes de 2020 y un crecimiento sostenido y más acelerado a partir del periodo 2021-2025.
-
-Respecto a la estacionariedad, ninguna de las series es estacionaria en niveles. En todas las loterías, la ACF muestra un decaimiento lento.
-
-Sobre la estacionalidad, se observan patrones anuales recurrentes con crestas periódicas hacia el cierre de cada año, evidenciados en la ACF mediante picos significativos en los rezagos múltiplos de 12, lo que confirma un componente estacional de periodo doce.
-
-Al comparar las series territoriales con el Total Nacional, se aprecia que comparten la misma estructura macroeconómica. La principal diferencia radica en la varianza: mientras que el Total Nacional suaviza las fluctuaciones por el efecto de la agregación, algunas series de alta concentración de mercado como Medellín, Bogotá, Boyacá o Valle presentan mayor volatilidad y picos de venta atípicos más pronunciados.
-:::
+La @fig-paso1 muestra que la serie tiene tendencia creciente, más pronunciada a partir de 2021, y una estacionalidad anual marcada por los picos de diciembre. El hueco de abril de 2020 corresponde al mes sin sorteos. La serie no es estacionaria: su media cambia en el tiempo y la ACF decae despacio, con valores altos en los rezagos 12, 24 y 36. La amplitud de los picos crece con el nivel de la serie, lo que justifica evaluar una transformación en el paso 2.
 
 # Paso 2: Transformación
 
-::: panel-tabset
 ## Estimación de $\lambda$
 
 ```{r}
-# Intervalos: serie nacional y 14 loterías (usa `archivos` definido en el Paso 1)
-res_nac <- data.frame(loteria = "Nacional", t(ic_lambda(serie_nacional$y)))
+ic_auxiliar <- ic_lambda(y_aux)
+g_nac <- BoxCox.lambda(ts(y_aux, frequency = 12), method = "guerrero")
 
-res_14 <- do.call(rbind, lapply(archivos, function(a) {
-  d <- read.csv(a)
-  d <- d[order(d$anio, d$mes), ]
-  data.frame(loteria = tools::file_path_sans_ext(basename(a)),
-             t(ic_lambda(d$ventas)))
-}))
+ic_modelo <- ic_lambda_sarima(y_obs, X, orden = c(0, 1, 1), estacional = c(0, 1, 1))
 
-tabla_ic <- rbind(res_nac, res_14)
-```
+lambda_nacional <- aplicar_criterio(ic_modelo$intervalo["lambda"],
+                                    ic_modelo$intervalo["inf"],
+                                    ic_modelo$intervalo["sup"])
 
-```{r}
-# Aplicar el criterio y dejar los objetos que usa la transformación
-tabla_ic$lambda_final <- mapply(aplicar_criterio,
-                                tabla_ic$lambda, tabla_ic$inf, tabla_ic$sup)
-
-tabla_ic$transformacion <- ifelse(tabla_ic$lambda_final == 1, "Ninguna",
-                           ifelse(tabla_ic$lambda_final == 0.5, "Raíz cuadrada",
-                           ifelse(tabla_ic$lambda_final == 0, "Logaritmo",
-                                  "Box-Cox con lambda estimado")))
-
-lambda_nacional   <- tabla_ic$lambda_final[tabla_ic$loteria == "Nacional"]
-resultados_lambda <- data.frame(loteria = tabla_ic$loteria,
-                                lambda  = tabla_ic$lambda_final)
-
-knitr::kable(tabla_ic[, c("loteria", "lambda", "inf", "sup", "transformacion")],
-             row.names = FALSE, digits = 2,
-             col.names = c("Serie", "λ̂", "Límite inf.", "Límite sup.", "Transformación"))
-```
-
-En 7 series el intervalo de confianza al 95 % contiene λ = 0 y se aplica el logaritmo; en las 8 restantes el intervalo queda en valores negativos sin incluir 0, 0,5 ni 1, y se usa λ̂. Ninguna serie requiere raíz cuadrada ni permanece sin transformar.
-
-```{r}
-lambda_guerrero <- function(y) {
-  BoxCox.lambda(ts(y, frequency = 12), method = "guerrero")
-}
-
-g_nac <- lambda_guerrero(serie_nacional$y)
-
-g_14 <- sapply(archivos, function(a) {
-  d <- read.csv(a)
-  d <- d[order(d$anio, d$mes), ]
-  lambda_guerrero(d$ventas)
+prima_diciembre <- sapply(c(2013, 2016), function(a) {
+  y_aux[year(fecha_ent) == a & month(fecha_ent) == 12] /
+    mean(y_aux[year(fecha_ent) == a & month(fecha_ent) < 12])
 })
-names(g_14) <- tools::file_path_sans_ext(basename(archivos))
-
-g_todas <- c(Nacional = g_nac, g_14)
-
-comparacion_metodos <- data.frame(
-  loteria  = tabla_ic$loteria,
-  guerrero = round(unname(g_todas[tabla_ic$loteria]), 2),
-  loglik   = tabla_ic$lambda,
-  inf      = tabla_ic$inf,
-  sup      = tabla_ic$sup
-)
-comparacion_metodos$guerrero_dentro <- ifelse(
-  comparacion_metodos$guerrero >= comparacion_metodos$inf &
-  comparacion_metodos$guerrero <= comparacion_metodos$sup, "Sí", "No")
-
-knitr::kable(comparacion_metodos, row.names = FALSE,
-             col.names = c("Serie", "λ Guerrero", "λ loglik",
-                           "Límite inf.", "Límite sup.", "¿Guerrero dentro del IC?"))
 ```
 
-Para determinar la transformación más adecuada se consideraron los intervalos de confianza del 95% asociados a la estimación de (\lambda) por máxima verosimilitud. Siguiendo los criterios establecidos, si el intervalo contiene 1 se conserva la serie original; si contiene 0.5 se utiliza la raíz cuadrada; si contiene 0 se emplea el logaritmo natural; y, cuando no contiene ninguno de estos valores, se utiliza la estimación de (\lambda) obtenida por máxima verosimilitud.
-
-En los resultados obtenidos, ninguna de las series presenta un intervalo que contenga 1 o 0.5. Para Medellín, Santander, Cauca, Huila, Quindío y Tolima, los intervalos contienen 0, por lo que se considera adecuada la transformación logarítmica. En las demás series, el intervalo no contiene ninguno de los valores de referencia, por lo que se mantiene la transformación asociada a la estimación de (\lambda) por máxima verosimilitud.
-
-Adicionalmente, se observa que las estimaciones de (\lambda) varían según el método empleado. Esta diferencia se debe a que Guerrero y máxima verosimilitud utilizan criterios distintos para determinar la transformación, por lo que la elección de (\lambda) puede depender del procedimiento utilizado. En este análisis, la estimación de Guerrero se utiliza como referencia para estabilizar la variabilidad, mientras que los intervalos de confianza de máxima verosimilitud permiten complementar la decisión sobre la transformación.
-
-### Transformación Box-Cox
+```{r}
+#| label: tbl-lambda
+#| tbl-cap: "Estimaciones de $\\lambda$ con el entrenamiento."
+tabla_lambda <- data.frame(
+  Metodo = c("Guerrero (serie auxiliar)",
+             "Verosimilitud perfilada: tendencia lineal y meses (serie auxiliar)",
+             "Verosimilitud perfilada: SARIMA(0,1,1)(0,1,1)[12] con sorteos y pulsos"),
+  Lambda = c(g_nac, ic_auxiliar["lambda"], ic_modelo$intervalo["lambda"]),
+  Inferior = c(NA, ic_auxiliar["inf"], ic_modelo$intervalo["inf"]),
+  Superior = c(NA, ic_auxiliar["sup"], ic_modelo$intervalo["sup"])
+)
+kable(tabla_lambda, digits = 2, row.names = FALSE,
+      col.names = c("Método", "λ̂", "Límite inf.", "Límite sup."))
+```
 
 ```{r}
-# Serie nacional (la serie que usa el resto del documento)
+#| label: fig-perfil
+#| fig-cap: "Log-verosimilitud perfilada de $\\lambda$ bajo el SARIMA con regresores. La línea discontinua marca el corte del intervalo al 95 %."
+#| fig-width: 7
+#| fig-height: 3.5
+ggplot(ic_modelo$perfil, aes(lambda, logver)) +
+  geom_line(color = "purple") +
+  geom_hline(yintercept = -qchisq(0.95, 1) / 2, linetype = "dashed", color = "grey40") +
+  geom_vline(xintercept = c(0, 0.5, 1), linetype = "dotted", color = "grey50") +
+  coord_cartesian(ylim = c(-15, 0.5)) +
+  labs(x = expression(lambda), y = "Log-verosimilitud relativa") +
+  theme_minimal()
+```
+
+En la versión anterior, $\lambda$ se estimaba con la verosimilitud perfilada de una regresión auxiliar con tendencia lineal y variables indicadoras de mes (`ic_lambda`). Con esa regresión se obtiene $\hat\lambda =$ `r num(ic_auxiliar["lambda"])`, con intervalo [`r num(ic_auxiliar["inf"])`; `r num(ic_auxiliar["sup"])`] (@tbl-lambda). Esa regresión supone una tendencia determinística y un patrón estacional fijo, y la serie no cumple ninguno de los dos supuestos. El paso 4 muestra raíces unitarias. Además, la prima de diciembre (diciembre sobre el promedio de enero a noviembre) pasó de `r num(prima_diciembre[1])` en 2013 a `r num(prima_diciembre[2])` en 2016. Cuando el modelo auxiliar está mal especificado, $\lambda$ termina compensando esa mala especificación.
+
+Box y Cox (1964) proponen estimar $\lambda$ junto con los parámetros del modelo que se va a usar. Por eso el perfil se recalcula bajo la regresión con errores SARIMA(0,1,1)(0,1,1)$_{12}$, con el número de sorteos y los pulsos de 2020, que es la estructura de referencia de los candidatos. Con ella, $\hat\lambda =$ `r num(ic_modelo$intervalo["lambda"])` y el intervalo al 95 % es [`r num(ic_modelo$intervalo["inf"])`; `r num(ic_modelo$intervalo["sup"])`] (@fig-perfil). El intervalo no contiene 1 ni 0,5 pero sí contiene 0. Por el criterio de la clase 16 se aplica el logaritmo natural, $w_t = \log y_t$. La transformación logarítmica permite además leer los coeficientes de los regresores como cambios porcentuales.
+
+El método de Guerrero da `r num(g_nac)`, que es el límite inferior del intervalo de búsqueda de `BoxCox.lambda` ($[-1, 2]$). Al no ser un valor interior, no es una estimación interpretable y no se usa para decidir.
+
+## Transformación Box-Cox
+
+```{r}
+#| label: fig-log
+#| fig-cap: "Logaritmo de las ventas nacionales en el entrenamiento."
+#| fig-width: 9
+#| fig-height: 3.5
 serie_nacional_bc <- serie_nacional
+serie_nacional_bc$y <- BoxCox(serie_nacional$y, lambda = lambda_nacional)
 
-serie_nacional_bc$y <- BoxCox(
-  serie_nacional$y,
-  lambda = lambda_nacional
-)
-```
+serie_aux_bc <- serie_nacional
+serie_aux_bc$y <- BoxCox(y_aux, lambda = lambda_nacional)
 
-```{r}
-# Nacional en CSV: usa ventas_mill, la misma variable con que se estimó lambda
-datos_nacional <- read.csv("base_filtrada_ajustada.csv")
-
-datos_nacional$ventas_boxcox <- BoxCox(
-  datos_nacional$ventas_mill,
-  lambda = lambda_nacional
-)
-
-write.csv(
-  datos_nacional,
-  "base_nacional_BoxCox.csv",
-  row.names = FALSE
-)
-```
-
-```{r}
-# 14 loterías
-dir.create("Loterias_BoxCox", showWarnings = FALSE)
-
-for (archivo in archivos) {
-
-  datos <- read.csv(archivo)
-  datos <- datos[order(datos$anio, datos$mes), ]
-
-  nombre <- tools::file_path_sans_ext(basename(archivo))
-
-  lambda <- resultados_lambda$lambda[resultados_lambda$loteria == nombre]
-  stopifnot(length(lambda) == 1)   # avisa si el nombre no coincide
-
-  datos$ventas_boxcox <- BoxCox(datos$ventas, lambda = lambda)
-
-  write.csv(
-    datos,
-    paste0("Loterias_BoxCox/", nombre, ".csv"),
-    row.names = FALSE
-  )
-}
-```
-
-### Graficas de las series tranformadas
-
-```{r}
-# Preparar las 14 loterías transformadas
-archivos_bc <- list.files(
-  "Loterias_BoxCox",
-  pattern = "\\.csv$",
-  full.names = TRUE
-)
-
-df_loterias_bc <- data.frame()
-
-for (archivo in archivos_bc) {
-
-  datos <- read_csv(archivo, show_col_types = FALSE)
-
-  df_loterias_bc <- bind_rows(
-    df_loterias_bc,
-    datos %>%
-      mutate(
-        fecha = as.Date(sprintf("%d-%02d-01", anio, mes)),
-        loteria = str_remove(loteria, "^loteria_de_"),
-        loteria = str_to_title(str_replace_all(loteria, "_", " "))
-      ) %>%
-      select(fecha, loteria, ventas_boxcox)
-  )
-}
-```
-
-```{r}
-#Preparar la serie nacional transformada
-datos_nacional <- read_csv(
-  "base_nacional_BoxCox.csv",
-  show_col_types = FALSE
-)
-
-df_nacional_bc <- datos_nacional %>%
-  mutate(
-    fecha = as.Date(sprintf("%d-%02d-01", anio, mes)),
-    loteria = "Total nacional"
-  ) %>%
-  select(fecha, loteria, ventas_boxcox)
-```
-
-```{r}
-d_ord <- df_loterias_bc %>% arrange(loteria, fecha)
-
-series_14_bc <- lapply(
-  split(d_ord, d_ord$loteria),
-  function(d) data.frame(fecha = d$fecha, y = d$ventas_boxcox)
-)
+graficar_serie(serie_aux_bc, "Logaritmo de las ventas mensuales de lotería") +
+  geom_line(data = serie_aux_bc[tramo, ], aes(x = fecha, y = y),
+            color = "purple", linewidth = 0.7) +
+  annotate("rect", xmin = as.Date("2020-03-01"), xmax = as.Date("2020-08-01"),
+           ymin = -Inf, ymax = Inf, alpha = 0.15)
 
 ```
 
-```{r}
-# Unir las 15 series
-df_15_series_bc <- bind_rows(
-  df_loterias_bc,
-  df_nacional_bc
-)
+La @fig-log muestra que, en escala logarítmica, la amplitud de las fluctuaciones estacionales es más pareja a lo largo del periodo que en la serie original.
 
-# Generar la matriz gráfica
-p_matriz_bc <- ggplot(
-  df_15_series_bc,
-  aes(x = fecha, y = ventas_boxcox)
-) +
+## Descomposición
+
+```{r}
+#| label: fig-stl
+#| fig-cap: "Descomposición STL del logaritmo de la serie auxiliar."
+#| fig-width: 9
+#| fig-height: 6
+stl_resultado <- stl(ts(serie_aux_bc$y, start = c(2012, 1), frequency = 12),
+                     s.window = 13)
+
+componentes <- data.frame(
+  fecha = serie_aux_bc$fecha,
+  Serie = serie_aux_bc$y,
+  Tendencia = as.numeric(stl_resultado$time.series[, "trend"]),
+  Estacionalidad = as.numeric(stl_resultado$time.series[, "seasonal"]),
+  Residuo = as.numeric(stl_resultado$time.series[, "remainder"])
+) |>
+  tidyr::pivot_longer(cols = -fecha, names_to = "componente", values_to = "valor") |>
+  mutate(componente = factor(componente,
+                             levels = c("Serie", "Tendencia", "Estacionalidad", "Residuo")))
+
+ggplot(componentes, aes(x = fecha, y = valor)) +
   geom_line(color = "purple", linewidth = 0.6) +
-  facet_wrap(
-    ~ loteria,
-    scales = "free_y",
-    ncol = 5
-  ) +
-  labs(
-    title = "Series de ventas de lotería después de la transformación Box-Cox",
-    subtitle = "14 loterías territoriales y serie total nacional",
-    x = "Año / Fecha",
-    y = "Ventas transformadas (Box-Cox)"
-  ) +
+  facet_grid(componente ~ ., scales = "free_y") +
+  labs(x = "Fecha", y = "Valor") +
   theme_minimal(base_size = 11) +
-  theme(
-    strip.background = element_rect(fill = "#f0f0f0", color = NA),
-    strip.text = element_text(face = "bold", size = 9),
-    panel.grid.minor = element_blank(),
-    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
-    plot.subtitle = element_text(size = 11, hjust = 0.5, color = "gray30"),
-    axis.text.x = element_text(angle = 45, hjust = 1)
-  )
-
-print(p_matriz_bc)
-
+  theme(panel.grid.minor = element_blank())
 ```
-
-En las series de ventas transformadas mediante el método Box-Cox se observa, en general, una dispersión más uniforme de las fluctuaciones a lo largo del tiempo, lo que sugiere una estabilización visual de la varianza en la mayoría de las series. Este comportamiento se aprecia especialmente en series como Cundinamarca, Cruz Roja, Cauca, Huila, Quindío, Risaralda, Tolima y Valle, donde las fluctuaciones alrededor de la tendencia presentan una amplitud relativamente similar durante el período.
-
-Sin embargo, en algunas series, como Bogotá, Boyacá, Medellín y Santander, todavía se observan fluctuaciones de mayor magnitud y valores extremos en determinados períodos, por lo que la estabilización no es completamente uniforme. La serie nacional también presenta una variabilidad relativamente controlada después de la transformación, aunque conserva algunos picos.
-
-En general, los resultados gráficos sugieren que la transformación Box-Cox contribuyó a estabilizar la varianza de las series, aunque este efecto no es idéntico en todas las loterías.
-
-## Descomposición STL
 
 ```{r}
-# Crear carpeta para guardar las gráficas
-dir.create("STL_BoxCox", showWarnings = FALSE)
-
-# Lista para guardar las descomposiciones
-resultados_stl <- list()
-
-# Nombres de las 15 series
-nombres_series <- unique(df_15_series_bc$loteria)
-
-for (nombre in nombres_series) {
-  
-  # Seleccionar la serie
-  datos <- df_15_series_bc %>%
-    filter(loteria == nombre) %>%
-    arrange(fecha)
-  
-  # Convertir a serie temporal mensual
-  serie <- ts(
-    datos$ventas_boxcox,
-    start = c(
-      as.numeric(format(min(datos$fecha), "%Y")),
-      as.numeric(format(min(datos$fecha), "%m"))
-    ),
-    frequency = 12
-  )
-  
-  # Descomposición STL
-  stl_resultado <- stl(
-    serie,
-    s.window = "periodic"
-  )
-  
-  # Guardar resultado
-  resultados_stl[[nombre]] <- stl_resultado
-  
-  # Crear datos de los componentes
-  componentes <- data.frame(
-    fecha = datos$fecha,
-    Serie = as.numeric(serie),
-    Tendencia = as.numeric(stl_resultado$time.series[, "trend"]),
-    Estacionalidad = as.numeric(stl_resultado$time.series[, "seasonal"]),
-    Residuo = as.numeric(stl_resultado$time.series[, "remainder"])
-  )
-  
-  # Pasar a formato largo y fijar el orden
-  componentes_largos <- componentes %>%
-    tidyr::pivot_longer(
-      cols = -fecha,
-      names_to = "componente",
-      values_to = "valor"
-    ) %>%
-    mutate(
-      componente = factor(
-        componente,
-        levels = c(
-          "Serie",
-          "Tendencia",
-          "Estacionalidad",
-          "Residuo"
-        )
-      )
-    )
-  
-  # Gráfica
-  grafica <- ggplot(
-    componentes_largos,
-    aes(x = fecha, y = valor)
-  ) +
-    geom_line(
-      color = "purple",
-      linewidth = 0.6
-    ) +
-    facet_grid(
-      componente ~ .,
-      scales = "free_y"
-    ) +
-    labs(
-      title = paste("Descomposición STL -", nombre),
-      x = "Fecha",
-      y = "Valor"
-    ) +
-    theme_minimal(base_size = 11) +
-    theme(
-      strip.background = element_rect(
-        fill = "#f0f0f0",
-        color = NA
-      ),
-      strip.text = element_text(
-        face = "bold",
-        size = 10
-      ),
-      panel.grid.minor = element_blank(),
-      plot.title = element_text(
-        face = "bold",
-        size = 14,
-        hjust = 0.5
-      ),
-      axis.text.x = element_text(
-        angle = 45,
-        hjust = 1
-      )
-    )
-  
-  # Guardar gráfica
-  ggsave(
-    filename = paste0(
-      "STL_BoxCox/STL_",
-      gsub(" ", "_", nombre),
-      ".png"
-    ),
-    plot = grafica,
-    width = 10,
-    height = 8,
-    dpi = 300
-  )
-}
+#| include: false
+estacional_dic <- stl_resultado$time.series[, "seasonal"][cycle(stl_resultado$time.series) == 12]
 ```
-:::
-::::::
+
+La descomposición se hace con una ventana estacional de 13 años (`s.window = 13`) y no con una periódica. Una ventana periódica obliga a que el patrón estacional sea idéntico todos los años, y así no se vería el cambio de la prima de diciembre. En la @fig-stl la tendencia crece en casi todo el periodo, baja levemente en 2020 y se acelera desde 2021. El componente estacional mantiene el pico de diciembre, pero su amplitud crece de forma gradual: pasa de `r num(estacional_dic[1])` en 2012 a `r num(estacional_dic[length(estacional_dic)])` en 2023, en escala logarítmica. El residuo concentra las desviaciones puntuales, como la caída de diciembre de 2013. Los meses de 2020 aparecen interpolados porque la descomposición se hace sobre la copia auxiliar.
 
 # Paso 3: Diferenciación
 
-::: panel-tabset
-A la serie nacional y a cada una de las 14 loterías, transformadas con Box-Cox, se les construyeron tres versiones: la serie original, la serie con una diferencia estacional de orden 12 (D = 1) y la serie con esa diferencia estacional más una diferencia ordinaria (D = 1, d = 1). El propósito fue observar cómo cambian la varianza y la autocorrelación con cada operador de diferenciación.
-
-Para comparar las tres versiones se calcularon la varianza y la autocorrelación en el primer rezago ($\rho_1$). Mientras se quita una raíz unitaria real, la varianza baja y $\rho_1$ se acerca a cero. Cuando se diferencia de más, la varianza vuelve a subir y $\rho_1$ se hace negativo, porque la diferencia introduce una dependencia artificial.
-
-### Serie nacional
-
 ```{r}
-y <- serie_nacional_bc$y
+#| label: tbl-diferencias
+#| tbl-cap: "Desviación estándar y autocorrelación en el rezago 1 del logaritmo de la serie auxiliar."
+etapas_nac <- crear_etapas(serie_aux_bc)
 
-# Las tres versiones de la serie
-etapas <- list(
-  "Original"     = y,
-  "D = 1"        = diff(y, lag = 12),
-  "D = 1, d = 1" = diff(diff(y, lag = 12))
+tabla_dif <- data.frame(
+  Etapa = names(etapas_nac),
+  n = sapply(etapas_nac, function(e) length(e$y)),
+  Desv = sapply(etapas_nac, function(e) sd(e$y)),
+  rho1 = sapply(etapas_nac, function(e) acf(e$y, plot = FALSE)$acf[2])
 )
-
-# Tabla
-tabla <- data.frame(
-  Etapa    = names(etapas),
-  n        = sapply(etapas, length),
-  Varianza = sapply(etapas, var),
-  rho1     = sapply(etapas, function(x) acf(x, plot = FALSE)$acf[2])
-)
-
-knitr::kable(tabla, row.names = FALSE, digits = c(0, 0, 9, 4),
-             format.args = list(scientific = FALSE))
+kable(tabla_dif, row.names = FALSE, digits = c(0, 0, 4, 3),
+      col.names = c("Etapa", "n", "Desviación estándar", "ρ₁"))
 ```
 
-La tabla compara tres versiones de la serie nacional: la original, la que tiene solo la diferencia estacional (D = 1) y la que tiene además la diferencia ordinaria (D = 1, d = 1). En la serie original la varianza es de unos 14.615 millones y la autocorrelación en el primer rezago ($\rho_1$) es 0,72, un valor alto: cada mes se parece mucho al anterior. Con la diferencia estacional, la varianza baja a cerca de 3.280 millones, una reducción de casi 78 %, mientras que $\rho_1$ se mantiene alta (0,69). Al añadir la diferencia ordinaria, la varianza baja de nuevo, a unos 2.014 millones, y $\rho_1$ pasa a $-0,27$. En las tres versiones la varianza disminuye y $\rho_1$ no llega a valores cercanos a $-0,5$, que es lo que suele observarse cuando se diferencia de más. Esta tabla describe cómo cambia la serie con cada operador; la elección del orden de diferenciación se toma en el Paso 4, con las pruebas de Dickey-Fuller.
-
-### 14 Loterías
-
 ```{r}
-#| results: asis
-for (n in names(series_14_bc)) {
-  y <- series_14_bc[[n]]$y
-
-  etapas <- list(
-    "Original"     = y,
-    "D = 1"        = diff(y, lag = 12),
-    "D = 1, d = 1" = diff(diff(y, lag = 12))
-  )
-
-  tabla <- data.frame(
-    Etapa    = names(etapas),
-    n        = sapply(etapas, length),
-    Varianza = sapply(etapas, var),
-    rho1     = sapply(etapas, function(x) acf(x, plot = FALSE)$acf[2])
-  )
-
-  cat("\n\n**", n, "**\n\n", sep = "")
-  print(knitr::kable(tabla, row.names = FALSE, digits = c(0, 0, 15,4),
-                     format.args = list(scientific = FALSE)))
-}
+#| include: false
+theta_ref <- -0.6
+rho_ma1 <- theta_ref / (1 + theta_ref^2)
 ```
 
-Cada tabla muestra, para una lotería, la varianza y $\rho_1$ de las tres etapas. En toda las loterías la varianza disminuye al diferenciar, pero vuelve a aumentar al agregar la diferencia ordinarioa. Un aumento de la varianza al diferenciar es una señal de que el operador pudo haber introducido variabilidad que la serie no tenía.
-:::
+A la serie transformada se le construyeron tres versiones: la original, la serie con una diferencia estacional ($D = 1$) y la serie con la diferencia estacional y una ordinaria ($D = 1$, $d = 1$). Con el logaritmo las desviaciones estándar están en una escala legible (@tbl-diferencias). La diferencia estacional reduce la desviación estándar de `r num(tabla_dif$Desv[1], 3)` a `r num(tabla_dif$Desv[2], 3)`, pero $\rho_1$ sigue en `r num(tabla_dif$rho1[2])`. Al añadir la diferencia ordinaria la desviación pasa a `r num(tabla_dif$Desv[3], 3)` y $\rho_1$ a `r num(tabla_dif$rho1[3])`.
+
+Un $\rho_1$ cercano a $-0,5$ después de diferenciar no prueba por sí solo que se diferenció de más. Una MA(1) con $\theta = -0,6$, por ejemplo, tiene $\rho_1 = \theta/(1+\theta^2) =$ `r num(rho_ma1)`. La señal de sobrediferenciación es que el coeficiente MA estimado quede cerca de $-1$, y eso se revisa en la estimación. Esta tabla describe cómo cambia la serie con cada operador. Los órdenes se deciden en el paso 4 y se verifican en la estimación.
 
 # Paso 4: Raíz Unitaria
 
-::::: panel-tabset
-Para decidir entre las tres versiones se aplicaron las pruebas de Dickey-Fuller (DF) y de Dickey-Fuller aumentada (ADF), cuya hipótesis nula es que la serie tiene raíz unitaria. La ADF incluyó hasta 12 rezagos, elegidos por AIC, para absorber la autocorrelación que deja la estacionalidad. A la serie original se le incluyó constante y tendencia en la regresión de la prueba, y a las diferenciadas solo constante. La raíz unitaria se rechaza cuando el estadístico es menor (más negativo) que el valor crítico al 5 %.
+Para decidir los órdenes de diferenciación se usan pruebas con hipótesis nulas opuestas. En la de Dickey-Fuller aumentada (ADF; Said y Dickey, 1984) la hipótesis nula es que hay raíz unitaria, y se rechaza cuando el estadístico es menor que el valor crítico. La ADF incluye hasta 12 rezagos, elegidos por AIC. En la KPSS (Kwiatkowski et al., 1992) la hipótesis nula es que la serie es estacionaria, y se rechaza cuando el estadístico es mayor que el valor crítico. A la serie original se le incluyen constante y tendencia, y a las diferenciadas solo constante. La DF sin rezagos se reporta, pero no se usa para decidir, porque no corrige la autocorrelación que deja la estacionalidad. Las raíces estacionales se evalúan con la prueba HEGY (Hylleberg et al., 1990), cuya hipótesis nula es que hay raíces unitarias estacionales, y con la de Canova y Hansen (1995), cuya hipótesis nula es que la estacionalidad es estable. Todas se aplican al logaritmo de la serie auxiliar.
 
-Como DF y ADF solo detectan la raíz unitaria ordinaria y no las estacionales, se complementó con el círculo unitario. Se ajustó un AR(13) a cada versión de la serie, y se graficaron sus raíces inversas. Una raíz sobre el círculo es una raíz unitaria y una raíz dentro corresponde a un proceso estacionario.
-
-## Prueba de Dickey-Fuller y Dickey-Fuller aumentada
-
-::: panel-tabset
-## Serie nacional
+## Pruebas para la raíz unitaria regular
 
 ```{r}
-# Tres etapas: Original, D=1 y D=1,d=1
-etapas_nac <- crear_etapas(serie_nacional_bc)
-
-
+#| label: tbl-adf
+#| tbl-cap: "Pruebas DF, ADF y KPSS para las tres versiones del logaritmo de la serie."
 tabla_nac <- NULL
 for (e in names(etapas_nac)) {
   tipo <- ifelse(e == "Original", "trend", "drift")
-  fila <- diagnostico_df(etapas_nac[[e]]$y, tipo = tipo)
+  tipo_kpss <- ifelse(e == "Original", "tau", "mu")
+  fila <- cbind(diagnostico_df(etapas_nac[[e]]$y, tipo = tipo),
+                diagnostico_kpss(etapas_nac[[e]]$y, tipo = tipo_kpss))
   tabla_nac <- rbind(tabla_nac, cbind(Etapa = e, fila))
 }
 
 vista <- tabla_nac
-vista$DF_rechaza  <- ifelse(vista$DF_rechaza,  "Sí", "No")
-vista$ADF_rechaza <- ifelse(vista$ADF_rechaza, "Sí", "No")
+vista$ADF_rechaza  <- ifelse(vista$ADF_rechaza, "Sí", "No")
+vista$KPSS_rechaza <- ifelse(vista$KPSS_rechaza, "Sí", "No")
 
-knitr::kable(
-  vista[, c("Etapa", "DF_tau", "DF_crit", "DF_rechaza",
-            "ADF_tau", "ADF_crit", "ADF_rezagos", "ADF_rechaza")],
-  col.names = c("Etapa", "DF: estadístico", "DF: crítico 5 %", "DF rechaza",
-                "ADF: estadístico", "ADF: crítico 5 %", "Rezagos ADF", "ADF rechaza"),
-  digits = 2, align = "lrrcrrrc", row.names = FALSE
+kable(
+  vista[, c("Etapa", "DF_tau", "ADF_tau", "ADF_crit", "ADF_rezagos", "ADF_rechaza",
+            "KPSS", "KPSS_crit", "KPSS_rechaza")],
+  col.names = c("Etapa", "DF", "ADF", "ADF: crítico 5 %", "Rezagos ADF",
+                "ADF rechaza H0", "KPSS", "KPSS: crítico 5 %", "KPSS rechaza H0"),
+  digits = 3, align = "lrrrrcrrc", row.names = FALSE
 )
 ```
 
-La tabla presenta las pruebas de Dickey-Fuller (DF) y Dickey-Fuller aumentada (ADF) para las tres versiones de la serie nacional. En todas la hipótesis nula es que la serie tiene raíz unitaria, y se rechaza cuando el estadístico es menor que el valor crítico al 5 %: $-3,43$ para la original, que incluye constante y tendencia, y $-2,88$ para las diferenciadas, que incluyen solo constante. En la serie original las dos pruebas dan resultados distintos: la DF rechaza (estadístico $-13.04$) y la ADF no (estadístico $-1.84$). La DF no incluye rezagos y no corrige la autocorrelación que deja la estacionalidad, por lo que su resultado en una serie mensual estacional es menos confiable, y la conclusión se apoya en la ADF, que usa 12 rezagos. Con la diferencia estacional (D = 1), la ADF rechaza la raíz unitaria (estadístico $-4.75$), y con la diferencia estacional y ordinaria (D = 1, d = 1) también (estadístico $-4.22$).
+En la serie original la ADF no rechaza la raíz unitaria (estadístico `r num(tabla_nac$ADF_tau[1])` frente a `r num(tabla_nac$ADF_crit[1])`) y la KPSS `r ifelse(tabla_nac$KPSS_rechaza[1], "rechaza", "no rechaza")` la estacionariedad alrededor de una tendencia (`r num(tabla_nac$KPSS[1], 3)` frente a `r num(tabla_nac$KPSS_crit[1], 3)`). Con la diferencia estacional la ADF rechaza la raíz unitaria (`r num(tabla_nac$ADF_tau[2])`) y la KPSS no rechaza la estacionariedad (`r num(tabla_nac$KPSS[2], 3)` frente a `r num(tabla_nac$KPSS_crit[2], 3)`). Con la diferencia estacional y la ordinaria las dos pruebas apuntan también a una serie estacionaria (@tbl-adf). Según estas pruebas, después de la diferencia estacional no hace falta la ordinaria.
 
-## 14 Loterías
+## Pruebas para las raíces estacionales
 
 ```{r}
-tabla_14 <- NULL
-for (n in names(series_14_bc)) {
-  etapas <- crear_etapas(series_14_bc[[n]])
-  for (e in names(etapas)) {
-    tipo <- ifelse(e == "Original", "trend", "drift")
-    fila <- diagnostico_df(etapas[[e]]$y, tipo = tipo)
-    tabla_14 <- rbind(tabla_14, cbind(Serie = n, Etapa = e, fila))
-  }
-}
-
-vista14 <- tabla_14
-vista14$DF_rechaza  <- ifelse(vista14$DF_rechaza,  "Sí", "No")
-vista14$ADF_rechaza <- ifelse(vista14$ADF_rechaza, "Sí", "No")
-
-knitr::kable(
-  vista14[, c("Serie", "Etapa", "DF_tau", "DF_crit", "DF_rechaza",
-              "ADF_tau", "ADF_crit", "ADF_rezagos", "ADF_rechaza")],
-  col.names = c("Serie", "Etapa", "DF: estadístico", "DF: crítico 5 %", "DF rechaza",
-                "ADF: estadístico", "ADF: crítico 5 %", "Rezagos ADF", "ADF rechaza"),
-  digits = 2, align = "llrrcrrrc", row.names = FALSE
-)
+#| label: tbl-estacional
+#| tbl-cap: "Pruebas HEGY y de Canova-Hansen sobre el logaritmo de la serie."
+tabla_est <- pruebas_estacionales(serie_aux_bc$y)
+kable(tabla_est, digits = 3, row.names = FALSE,
+      col.names = c("Prueba", "Hipótesis nula", "Estadístico", "Valor p"))
 ```
 
-La tabla presenta las pruebas DF y ADF para las tres versiones de cada una de las 14 loterías. En todas la hipótesis nula es que la serie tiene raíz unitaria, y se rechaza cuando el estadístico es menor que el valor crítico al 5 %. En la serie original, la ADF no rechaza la raíz unitaria en todas las loterías, lo que indica que en nivel no son estacionarias. Con la diferencia estacional (D = 1) la ADF rechaza la raíz unitaria en las 14 loterías, y con la diferencia estacional y ordinaria (D = 1, d = 1) también.
-:::
+La HEGY no rechaza las raíces unitarias estacionales (valor p de `r num(tabla_est$Valor_p[2], 3)`). La de Canova y Hansen no rechaza que la estacionalidad sea estable (valor p de `r num(tabla_est$Valor_p[3], 3)`), así que con 12 años de datos ninguna de las dos hipótesis se descarta (@tbl-estacional). La diferencia estacional se adopta porque la HEGY no la descarta y porque la amplitud de diciembre cambió durante el periodo (paso 2), algo que un patrón estacional fijo no reproduce. La HEGY tampoco rechaza la raíz unitaria en la frecuencia cero (valor p de `r num(tabla_est$Valor_p[1], 3)`), lo que contradice a la ADF y a la KPSS aplicadas a la serie con diferencia estacional. Con `r div$t1` observaciones estas pruebas tienen poca potencia para distinguir una raíz unitaria de una raíz autorregresiva cercana a 1. Por eso $d$ queda en 0 de manera provisional y se revisa en la estimación.
 
 ## Círculo unitario
 
 ```{r}
+#| label: fig-circulo
+#| fig-cap: "Raíces inversas de un AR(13) ajustado por mínimos cuadrados a cada versión del logaritmo de la serie."
+#| fig-width: 12
+#| fig-height: 5
 ang     <- seq(0, 2 * pi, length.out = 200)
 circulo <- data.frame(x = cos(ang), y = sin(ang))
 cruces  <- data.frame(x = cos(2 * pi * (0:11) / 12), y = sin(2 * pi * (0:11) / 12))
-```
 
-::: panel-tabset
-## Serie nacional
-
-```{r}
-#| fig-width: 12
-#| fig-height: 5
-
-# Raíces inversas del polinomio
 raices_nac <- NULL
 for (e in names(etapas_nac)) {
   phi <- as.numeric(ar.ols(etapas_nac[[e]]$y, aic = FALSE,
@@ -1219,7 +949,7 @@ for (e in names(etapas_nac)) {
                       data.frame(Etapa = e, re = Re(inv), im = Im(inv), modulo = Mod(inv)))
 }
 raices_nac$Etapa    <- factor(raices_nac$Etapa, levels = names(etapas_nac))
-raices_nac$Posicion <- ifelse(raices_nac$modulo >= 0.99,
+raices_nac$Posicion <- ifelse(raices_nac$modulo >= 0.95,
                               "Cerca o sobre el círculo", "Dentro del círculo")
 
 ggplot(raices_nac, aes(re, im)) +
@@ -1232,351 +962,629 @@ ggplot(raices_nac, aes(re, im)) +
                                 "Cerca o sobre el círculo" = "plum3")) +
   facet_wrap(~ Etapa, ncol = 3) +
   coord_fixed() +
-  labs(title = "Raíces inversas del polinomio auxiliar AR(13) — Total nacional",
-       x = "Parte real", y = "Parte imaginaria", color = NULL,
+  labs(x = "Parte real", y = "Parte imaginaria", color = NULL,
        caption = "× = raíces unitarias de (1 - B^12); la de la derecha, (1,0), es la ordinaria") +
   theme_minimal(base_size = 11) +
   theme(legend.position = "bottom")
+
+max_modulo <- tapply(raices_nac$modulo, raices_nac$Etapa, max)
 ```
 
-La figura presenta las raíces inversas del polinomio de la serie nacional en sus tres versiones. El círculo de radio 1 es la frontera de la estacionariedad: una raíz sobre el círculo corresponde a un efecto que no se desvanece, y una raíz dentro corresponde a un efecto que se va extinguiendo. En la serie original, tres de las raíces caen exactamente sobre el círculo. Las demás queda dentro. Esto significa que, sin diferenciar, un choque sobre las ventas no se extingue y la serie no regresa a un nivel estable. Con la diferencia estacional (D = 1), las raíces pasan al interior del círculo y ninguna ocupa las posiciones de las cruces. Algunas quedan relativamente cerca del borde, pero ninguna lo toca. Al añadir la diferencia ordinaria (D = 1, d = 1), las raíces siguen dentro del círculo. Por tanto, el círculo coincide con lo que indica la ADF: la diferencia estacional basta para para llevar las raíces al interior del círculo, y la diferencia ordinaria no aporta un cambio que la justifique.
-
-## 14 Loterías
-
-```{r}
-#| fig-width: 12
-#| fig-height: 5
-
-# Un gráfico por lotería, con las tres etapas
-for (n in names(series_14_bc)) {
-  etapas <- crear_etapas(series_14_bc[[n]])
-
-  raices <- NULL
-  for (e in names(etapas)) {
-    phi <- as.numeric(ar.ols(etapas[[e]]$y, aic = FALSE,
-                             order.max = 13, demean = TRUE)$ar)
-    inv <- 1 / polyroot(c(1, -phi))
-    raices <- rbind(raices,
-                    data.frame(Etapa = e, re = Re(inv), im = Im(inv), modulo = Mod(inv)))
-  }
-  raices$Etapa    <- factor(raices$Etapa, levels = names(etapas))
-  raices$Posicion <- ifelse(raices$modulo >= 0.99,
-                            "Cerca o sobre el círculo", "Dentro del círculo")
-
-  print(
-    ggplot(raices, aes(re, im)) +
-      geom_hline(yintercept = 0, color = "grey85") +
-      geom_vline(xintercept = 0, color = "grey85") +
-      geom_path(data = circulo, aes(x, y)) +
-      geom_point(data = cruces, aes(x, y), shape = 4, color = "grey50", size = 2) +
-      geom_point(aes(color = Posicion), size = 2.8) +
-      scale_color_manual(values = c("Dentro del círculo" = "purple4",
-                                    "Cerca o sobre el círculo" = "plum3")) +
-      facet_wrap(~ Etapa, ncol = 3) +
-      coord_fixed() +
-      labs(title = paste("Raíces inversas del polinomio auxiliar AR(13) —", n),
-           x = "Parte real", y = "Parte imaginaria", color = NULL) +
-      theme_minimal(base_size = 11) +
-      theme(legend.position = "bottom")
-  )
-}
-```
-
-Las figuras muestran, para cada lotería, las raíces inversas del polinomio en las tres versiones de la serie. En la serie original, todas las loterías tienen una raíz en el borde. Al diferenciar, todas pasan a estar dentro del círculo unitario; esta conclusión confirma los resultados de la prueba ADF
-:::
-:::::
-
-# Paso 5: Volver a graficar
+La @fig-circulo complementa las pruebas. Las raíces inversas de un AR(13) ajustado por mínimos cuadrados se usan como indicio, no como prueba: el AR(13) solo aproxima la estructura de la serie. En la serie original la raíz de mayor módulo está en `r num(max_modulo[1], 3)`, sobre el círculo. Con la diferencia estacional el máximo baja a `r num(max_modulo[2], 3)` y con las dos diferencias a `r num(max_modulo[3], 3)`.
 
 ## Decisión
 
-```{r}
-etapa <- c(
-  "Total nacional"          = "D=1, d=1",
-  "Loteria De Bogota"       = "D=1, d=1",
-  "Loteria De Boyaca"       = "D=1, d=1",
-  "Loteria De La Cruz Roja" = "D=1, d=1",
-  "Loteria Del Tolima"      = "D=1, d=1",
-  "Loteria Del Huila"       = "D=1, d=1",
-  "Loteria Del Cauca"       = "D=1, d=1",
-  "Loteria Del Valle"       = "D=1, d=1",
-  "Loteria De Cundinamarca" = "D=1, d=1",
-  "Loteria De Manizales"    = "D=1, d=1",
-  "Loteria De Medellin"     = "D=1, d=1",
-  "Loteria De Santander"    = "D=1, d=1",
-  "Loteria Del Meta"        = "D=1, d=1",
-  "Loteria Del Quindio"     = "D=1, d=1",
-  "Loteria Del Risaralda"   = "D=1, d=1"
-)
+Se toma $D = 1$. Para la diferencia ordinaria, la ADF y la KPSS sobre la serie con diferencia estacional indican $d = 0$, pero la HEGY en la frecuencia cero no lo confirma. La identificación arranca con $d = 0$ (iteración 1). Si la estimación encuentra una raíz autorregresiva cercana a 1, se vuelve a este paso y se añade $d = 1$.
 
-knitr::kable(data.frame(Serie = names(etapa), `Etapa elegida` = etapa,
-                        check.names = FALSE),
-             row.names = FALSE, align = "ll")
+# Paso 5: Volver a graficar (iteración 1: $D = 1$, $d = 0$)
+
+## Errores de la regresión
+
+```{r}
+w_obs <- ts(serie_nacional_bc$y, start = c(2012, 1), frequency = 12)
+
+errores_1 <- errores_regresion(w_obs, X, D = 1, d = 0)
+serie_e1 <- data.frame(t = seq_along(errores_1), fecha = fecha_ent[-(1:12)],
+                       y = errores_1)
+attr(serie_e1, "unidad") <- "log, D = 1"
+attr(serie_e1, "fuente") <- "Coljuegos"
+cor_e1 <- graficar_correlaciones(errores_1, m = 36)
 ```
 
 ```{r}
-# Series con la diferenciación escrita arriba
-series_15 <- c(list("Total nacional" = serie_nacional_bc), series_14_bc)
-series_15 <- series_15[names(etapa)]    
-
-D <- ifelse(etapa == "Original", 0, 1)
-d <- ifelse(etapa == "D=1, d=1", 1, 0)
-
-series_15_final <- Map(diferenciar_serie, series_15, D, d)
+#| label: fig-iter1
+#| fig-cap: "Logaritmo de la serie con diferencia estacional, descontado el efecto de los sorteos y de los pulsos, con su ACF y PACF."
+#| fig-width: 10
+#| fig-height: 5
+panel_diagnostico(graficar_serie(serie_e1, "Errores de la regresión con D = 1"), cor_e1)
 ```
 
-```{r}
-#| fig-width: 12
-#| fig-height: 8
+Como el modelo es una regresión con errores SARIMA, la ACF y la PACF se leen sobre los errores de la regresión y no sobre la serie. A la serie con diferencia estacional se le descuenta, por mínimos cuadrados, el efecto de los sorteos y de los pulsos de 2020 (también diferenciados). Si no se hiciera, los pulsos de 2020 dominarían las autocorrelaciones. En la @fig-iter1, la serie oscila alrededor de un nivel positivo, y por eso los modelos de esta iteración incluyen una constante (drift). La PACF tiene picos en los rezagos 1 y 2 (`r num(cor_e1$pacf[1])` y `r num(cor_e1$pacf[2])`) y la ACF decae despacio: `r num(cor_e1$acf[1])`, `r num(cor_e1$acf[2])`, `r num(cor_e1$acf[3])`, `r num(cor_e1$acf[4])`, y sigue positiva hasta el rezago 9. Este patrón apunta a un componente autorregresivo. Un decaimiento tan lento también es la señal típica de una raíz unitaria que no se ha quitado, así que hay que revisar las raíces estimadas. En el rezago 12 la ACF es `r num(cor_e1$acf[12])` y la PACF `r num(cor_e1$pacf[12])`.
 
-df_final <- bind_rows(lapply(names(series_15_final), function(n) {
-  data.frame(fecha = series_15_final[[n]]$fecha,
-             serie = paste0(n, " (", etapa[n], ")"),   
-             es_original = etapa[n] == "Original",
-             valor = series_15_final[[n]]$y)
-}))
+## Modelos candidatos de la iteración 1
 
-# Línea en 0 solo para las series diferenciadas
-ceros <- unique(df_final[!df_final$es_original, "serie", drop = FALSE])
+Los candidatos son los mismos de la versión anterior, ahora con el número de sorteos y los pulsos de 2020 como regresores y con drift. **M1**, SARIMA(2,0,0)(0,1,1)$_{12}$, es la lectura directa de la PACF (corte en el rezago 2) con una media móvil estacional. **M2**, SARIMA(3,0,0)(0,1,1)$_{12}$, añade el rezago 3 para que el AICc y la significancia decidan si sobra. **M3**, SARIMA(1,0,1)(0,1,1)$_{12}$, describe el decaimiento de la ACF con una mezcla de AR y MA. **M4**, SARIMA(2,0,0)(1,1,0)$_{12}$, representa la estacionalidad con un autorregresivo estacional. **M5**, SARIMA(2,0,1)(0,1,1)$_{12}$, es el más grande y sirve para ver si una media móvil regular mejora a M1.
 
-ggplot(df_final, aes(x = fecha, y = valor)) +
-  geom_line(color = "purple", linewidth = 0.6) +
-  geom_hline(data = ceros, aes(yintercept = 0),
-             color = "grey60", linetype = "dashed") +
-  facet_wrap(~ serie, scales = "free_y", ncol = 4) +
-  labs(
-    title = "Series de ventas de lotería con la etapa elegida",
-    subtitle = "Total nacional y 14 loterías territoriales",
-    x = "Año / Fecha", y = "Valor de la serie (Box-Cox)"
-  ) +
-  theme_minimal(base_size = 11) +
-  theme(
-    strip.background = element_rect(fill = "#f0f0f0", color = NA),
-    strip.text = element_text(face = "bold", size = 8),
-    panel.grid.minor = element_blank(),
-    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
-    plot.subtitle = element_text(size = 11, hjust = 0.5, color = "gray30")
-  )
-```
+## Estimación de la iteración 1
 
 ```{r}
-paneles_finales <- list()
-
-for (n in names(series_15_final)) {
-
-  titulo <- paste0(n, " (", etapa[[n]], ")")
-
-  g_serie <- graficar_serie(series_15_final[[n]], titulo)
-
-  cor_final <- graficar_correlaciones(series_15_final[[n]]$y, m = 24)
-
-  paneles_finales[[n]] <- panel_diagnostico(g_serie, cor_final)
-}
-
-paneles_finales
-```
-
-La Figura reúne las series diferenciadas según el orden elegido para cada una. En todas desaparecen la tendencia y los picos estacionales, y los valores oscilan alrededor de un nivel estable.
-
-
-# Diagnóstico
-
-## Modelos candidatos
-
-Antes de proponer los modelos se analizaron la ACF y la PACF de la serie nacional transformada con Box-Cox, con una diferencia estacional ($D = 1$) y una diferencia ordinaria ($d = 1$). Estas gráficas muestran qué relación queda entre los cambios mensuales de las ventas y permiten elegir las piezas de cada modelo:
-
-- **Meses recientes (parte regular).** La ACF muestra un único pico negativo fuerte en el rezago 1 (cercano a $-0,50$) y luego se corta de golpe dentro de las bandas, mientras que la PACF disminuye poco a poco en los primeros tres rezagos. Cuando la ACF se corta en el primer rezago y la PACF decae gradualmente, el comportamiento corresponde a una media móvil de orden 1 (`MA(1)`), es decir, que el cambio de un mes se corrige con el error del mes anterior.
-- **Mismo mes de años anteriores (parte estacional).** En la ACF, el rezago 12 ya queda dentro de las bandas de confianza y el rezago 24 apenas toca el borde inferior, mientras que en la PACF aparecen picos alrededor del año (rezagos 11 y 13). Esto indica que la diferencia estacional absorbió gran parte del ciclo anual, aunque conviene probar si un término estacional adicional termina de limpiar esa dependencia.
-- **Sin constante.** A diferencia de la serie con una sola diferencia, al aplicar también la diferencia ordinaria la serie oscila alrededor de cero. Por esta razón, los modelos no incluyen constante ni tendencia determinística.
-- **Picos sueltos.** Algunos rezagos intermedios o lejanos (como el 6, 9, 17 o 23) salen levemente de las bandas. Como es habitual que algunos rezagos crucen el límite por azar o por efectos calendario de los sorteos, no se modelan directamente para evitar complicar innecesariamente los modelos.
-
-Todos los candidatos usan la misma diferenciación ($D = 1, d = 1$) y la misma muestra de entrenamiento, por lo que sus criterios de información (AICc y BIC) son directamente comparables.
-
-### M1: SARIMA(0,1,1)(0,1,1)$_{12}$
-
-**Qué dice el modelo.** El cambio mensual de las ventas se ajusta corrigiendo el error del mes anterior y el error del mismo mes del año pasado.
-
-**Por qué se propone.** Es el modelo clásico (*airline*) y la lectura más directa de las gráficas: el corte abrupto en el rezago 1 de la ACF apunta a una media móvil regular `MA(1)`, mientras que la media móvil estacional `SMA(1)` se encarga de suavizar cualquier residuo del ciclo anual. Es el modelo base de referencia.
-
-**Qué se espera ver.** Que ambos coeficientes sean significativos, que el parámetro `ma1` no quede pegado a $-1$ (lo que indicaría haber diferenciado de más) y que los residuos no conserven autocorrelación.
-
-### M2: SARIMA(0,1,1)(0,1,0)$_{12}$
-
-**Qué dice el modelo.** Mantiene la corrección del error del mes anterior, pero asume que la diferencia estacional ($D = 1$) basta por sí sola para eliminar el efecto anual, sin agregar parámetros estacionales.
-
-**Por qué se propone.** Como en la ACF el pico del rezago 12 ya cae dentro de las bandas de confianza, este modelo permite comprobar si el término estacional de M1 es realmente necesario o si basta con una estructura más sencilla.
-
-**Qué se espera ver.** Si el AICc empeora frente a M1 o vuelve a aparecer autocorrelación en el rezago 12 de los residuos, se confirma que el término estacional sí aporta información.
-
-### M3: SARIMA(1,1,1)(0,1,1)$_{12}$
-
-**Qué dice el modelo.** Combina la influencia directa del cambio del mes anterior (`AR(1)`) con la corrección de su error (`MA(1)`), manteniendo el ajuste estacional de M1.
-
-**Por qué se propone.** Aunque la ACF se corta en el rezago 1, añadir un componente autorregresivo permite verificar si existe una inercia de corto plazo que la media móvil por sí sola no logre capturar.
-
-**Qué se espera ver.** Si el término autorregresivo no resulta significativo o el AICc no mejora frente a M1, ese parámetro sobra y se prefiere M1 por parsimonia.
-
-### M4: SARIMA(3,1,0)(0,1,1)$_{12}$
-
-**Qué dice el modelo.** Explica el cambio de las ventas de un mes a partir de los cambios ocurridos en los tres meses anteriores, junto con la corrección estacional de M1.
-
-**Por qué se propone.** Es la alternativa autorregresiva pura: en la PACF se observan tres picos negativos seguidos que van disminuyendo en los rezagos 1, 2 y 3. Sirve para contrastar si la serie se explica mejor mirando tres meses hacia atrás (`AR(3)`) en lugar de usar una media móvil (`MA(1)`).
-
-**Qué se espera ver.** Si obtiene un peor AICc que M1 o alguno de los tres coeficientes autorregresivos no es significativo, se descarta.
-
-### M5: SARIMA(0,1,1)(1,1,0)$_{12}$
-
-**Qué dice el modelo.** Conserva la corrección del error del mes anterior (`MA(1)`), pero modela la relación anual haciendo que el cambio del mes dependa directamente del cambio observado en el mismo mes del año anterior (`SAR(1)`).
-
-**Por qué se propone.** Permite comparar dos formas distintas de representar la estacionalidad: mediante un autorregresivo estacional (M5) frente a una media móvil estacional (M1).
-
-**Qué se espera ver.** Si M5 presenta un AICc más alto que M1, la media móvil estacional describe mejor el comportamiento anual de la serie.
-
-### Qué se hace con los candidatos
-
-Cada modelo se estima por máxima verosimilitud sobre la muestra de entrenamiento. Se comparan sus valores de AICc y BIC, verificando que todos los parámetros sean estadísticamente significativos y que las raíces estén dentro de la región de estacionariedad e invertibilidad. Ante una diferencia de AICc menor que 2, se prefiere el modelo con menos parámetros. El candidato ganador pasa al diagnóstico de residuos para comprobar ruido blanco y normalidad.
-
-
-## Estimación
-
-```{r}
-# Serie nacional SIN transformar como objeto ts mensual (frequency = 12)
-inicio_nac <- c(
-  lubridate::year(min(serie_nacional$fecha)),
-  lubridate::month(min(serie_nacional$fecha))
+especificaciones_1 <- list(
+  M1 = list(c(2, 0, 0), c(0, 1, 1)),
+  M2 = list(c(3, 0, 0), c(0, 1, 1)),
+  M3 = list(c(1, 0, 1), c(0, 1, 1)),
+  M4 = list(c(2, 0, 0), c(1, 1, 0)),
+  M5 = list(c(2, 0, 1), c(0, 1, 1))
 )
 
-y_nac <- ts(
-  serie_nacional$y,
-  start = inicio_nac,
-  frequency = 12
-)
+fits_1 <- lapply(especificaciones_1, function(s)
+  Arima(w_obs, order = s[[1]], seasonal = s[[2]], xreg = X,
+        include.drift = TRUE, method = "ML"))
 
-# Especificaciones de los 5 modelos candidatos identificados (d = 1, D = 1)
-especificaciones <- data.frame(
-  modelo = c("M1", "M2", "M3", "M4", "M5"),
-  p      = c(   0,    0,    1,    3,    0),
-  q      = c(   1,    1,    1,    0,    1),
-  P      = c(   0,    0,    0,    0,    1),
-  Q      = c(   1,    0,    1,    1,    0)
-)
-
-# Estimar modelos SARIMA(p,1,q)(P,1,Q)[12] sin drift
-fits <- list()
-
-for (i in seq_len(nrow(especificaciones))) {
-  m <- especificaciones[i, ]
-  fits[[m$modelo]] <- tryCatch(
-    Arima(
-      y_nac,
-      order = c(m$p, 1, m$q),
-      seasonal = list(order = c(m$P, 1, m$Q), period = 12),
-      include.drift = FALSE,
-      lambda = lambda_nacional,
-      method = "CSS-ML"
-    ),
-    error = function(e) NULL
+resumen_modelos <- function(fits, iteracion) {
+  data.frame(
+    Iteracion = iteracion,
+    Modelo = names(fits),
+    Especificacion = sapply(fits, function(f) {
+      a <- f$arma
+      sprintf("SARIMA(%d,%d,%d)(%d,%d,%d)[12]", a[1], a[6], a[2], a[3], a[7], a[4])
+    }),
+    K = sapply(fits, function(f) length(coef(f))),
+    AICc = sapply(fits, function(f) f$aicc),
+    BIC = sapply(fits, function(f) f$bic),
+    Signif = sapply(fits, function(f) {
+      tc <- tabla_coeficientes(f)[seq_len(n_arma(f)), ]
+      ifelse(all(tc$Valor_p < 0.05), "Sí", "No")
+    }),
+    LB12 = sapply(fits, function(f) prueba_ljung_box(f, 12)$Valor_p),
+    LB24 = sapply(fits, function(f) prueba_ljung_box(f, 24)$Valor_p),
+    Raiz_AR = sapply(fits, function(f) {
+      r <- raices_inversas(f)
+      r <- r[r$Polinomio == "AR", "Modulo"]
+      if (length(r) == 0) NA else max(r)
+    }),
+    row.names = NULL
   )
 }
 
-# Quitar modelos que no convergieron
-fits <- fits[!sapply(fits, is.null)]
+tabla_1 <- resumen_modelos(fits_1, 1)
+tabla_1 <- tabla_1[order(tabla_1$AICc), ]
+mejor_1 <- tabla_1$Modelo[1]
+coef_mejor_1 <- tabla_coeficientes(fits_1[[mejor_1]])
+phi_1 <- coef_mejor_1[coef_mejor_1$Termino == "ar1", ]
 ```
 
 ```{r}
+#| label: tbl-iter1
+#| tbl-cap: "Candidatos de la iteración 1 ($d = 0$, $D = 1$, con drift, sorteos y pulsos). Raíz AR es el mayor módulo de las raíces inversas del polinomio autorregresivo regular."
+kable(tabla_1[, -1], row.names = FALSE, digits = c(0, 0, 0, 1, 1, 0, 3, 3, 3),
+      col.names = c("Modelo", "Especificación", "K", "AICc", "BIC", "Coef. signif.",
+                    "LB(12) p", "LB(24) p", "Raíz AR"))
+```
+
+El menor AICc es el de `r mejor_1`, `r tabla_1$Especificacion[1]` (@tbl-iter1). Su coeficiente autorregresivo es $\hat\phi_1 =$ `r num(phi_1$Estimacion, 3)`, con error estándar `r num(phi_1$EE, 3)` e intervalo al 95 % de [`r num(phi_1$Li, 3)`; `r num(phi_1$Ls, 3)`], que contiene 1. En los modelos que siguen en AICc la raíz autorregresiva de mayor módulo también queda cerca del círculo unitario. El factor $(1 - 0{,}95B)$ es casi una diferencia ordinaria, y el decaimiento lento de la ACF ya lo anticipaba: los datos piden la diferencia que la ADF no detectó. Siguiendo el ciclo de Box y Jenkins, se vuelve al paso 3 con $d = 1$. Los AICc de esta iteración no se comparan con los de la siguiente, porque las series diferenciadas son distintas.
+
+# Paso 5: Volver a graficar (iteración 2: $D = 1$, $d = 1$)
+
+## Errores de la regresión
+
+```{r}
+errores_2 <- errores_regresion(w_obs, X, D = 1, d = 1)
+serie_e2 <- data.frame(t = seq_along(errores_2), fecha = fecha_ent[-(1:13)],
+                       y = errores_2)
+attr(serie_e2, "unidad") <- "log, D = 1, d = 1"
+attr(serie_e2, "fuente") <- "Coljuegos"
+cor_e2 <- graficar_correlaciones(errores_2, m = 36)
+fuera_e2 <- which(abs(cor_e2$acf) > cor_e2$banda)
+```
+
+```{r}
+#| label: fig-iter2
+#| fig-cap: "Logaritmo de la serie con diferencia estacional y ordinaria, descontado el efecto de los sorteos y de los pulsos, con su ACF y PACF."
+#| fig-width: 10
+#| fig-height: 5
+panel_diagnostico(graficar_serie(serie_e2, "Errores de la regresión con D = 1, d = 1"),
+                  cor_e2)
+```
+
+Con las dos diferencias, los errores de la regresión oscilan alrededor de cero, sin tendencia ni picos estacionales (@fig-iter2), y por eso los modelos de esta iteración no llevan constante. La ACF tiene un pico negativo en el rezago 1 (`r num(cor_e2$acf[1])`) y luego se corta. La PACF decae en los primeros rezagos (`r num(cor_e2$pacf[1])`, `r num(cor_e2$pacf[2])`, `r num(cor_e2$pacf[3])`). Una ACF que se corta en 1 con una PACF que decae corresponde a una MA(1) regular. En la parte estacional, la ACF en los rezagos 12 y 24 (`r num(cor_e2$acf[12])` y `r num(cor_e2$acf[24])`) queda dentro de la banda de $\pm$ `r num(cor_e2$banda, 3)`. Sin embargo, la diferencia estacional suele dejar una media móvil estacional, y por eso se prueba con y sin ella. Fuera de la banda quedan además los rezagos `r paste(setdiff(fuera_e2, 1), collapse = ", ")`, que no siguen un patrón y no se modelan en esta etapa.
+
+## Modelos candidatos de la iteración 2
+
+Los candidatos tienen el número de sorteos y los pulsos de 2020 como regresores y no tienen constante. **M1**, SARIMA(0,1,1)(0,1,1)$_{12}$, es el modelo de líneas aéreas y la lectura directa de las gráficas: MA(1) regular por el corte de la ACF y media móvil estacional. **M2**, SARIMA(0,1,1)(0,1,0)$_{12}$, verifica si la diferencia estacional basta sin término estacional. **M3**, SARIMA(1,1,1)(0,1,1)$_{12}$, añade un autorregresivo regular para ver si queda inercia de corto plazo. **M4**, SARIMA(3,1,0)(0,1,1)$_{12}$, es la alternativa autorregresiva pura que sugiere el decaimiento de la PACF. **M5**, SARIMA(0,1,1)(1,1,0)$_{12}$, representa la estacionalidad con un autorregresivo estacional en lugar de una media móvil.
+
+## Estimación de la iteración 2
+
+```{r}
+especificaciones_2 <- list(
+  M1 = list(c(0, 1, 1), c(0, 1, 1)),
+  M2 = list(c(0, 1, 1), c(0, 1, 0)),
+  M3 = list(c(1, 1, 1), c(0, 1, 1)),
+  M4 = list(c(3, 1, 0), c(0, 1, 1)),
+  M5 = list(c(0, 1, 1), c(1, 1, 0))
+)
+
+fits_2 <- lapply(especificaciones_2, function(s)
+  Arima(w_obs, order = s[[1]], seasonal = s[[2]], xreg = X, method = "ML"))
+
+tabla_2 <- resumen_modelos(fits_2, 2)
+tabla_2 <- tabla_2[order(tabla_2$AICc), ]
+tabla_2$Delta <- tabla_2$AICc - min(tabla_2$AICc)
+mejor_2 <- tabla_2$Modelo[1]
+```
+
+```{r}
+#| label: tbl-iter2
+#| tbl-cap: "Candidatos de la iteración 2 ($d = 1$, $D = 1$, con sorteos y pulsos). Δ es la diferencia de AICc frente al mejor."
+kable(tabla_2[, c("Modelo", "Especificacion", "K", "AICc", "Delta", "BIC", "Signif",
+                  "LB12", "LB24")],
+      row.names = FALSE, digits = c(0, 0, 0, 1, 1, 1, 0, 3, 3),
+      col.names = c("Modelo", "Especificación", "K", "AICc", "Δ", "BIC",
+                    "Coef. signif.", "LB(12) p", "LB(24) p"))
+```
+
+```{r}
+coef_m1 <- tabla_coeficientes(fits_2$M1)
+coef_m3 <- tabla_coeficientes(fits_2$M3)
+coef_m4 <- tabla_coeficientes(fits_2$M4)
+```
+
+`r mejor_2` tiene el menor AICc (@tbl-iter2). El único candidato a menos de 2 unidades es M3 ($\Delta =$ `r num(tabla_2$Delta[tabla_2$Modelo == "M3"], 1)`), que tiene un parámetro más y cuyo autorregresivo no es significativo (valor p de `r num(coef_m3$Valor_p[coef_m3$Termino == "ar1"], 3)`). En M4 el tercer autorregresivo tampoco es significativo (valor p de `r num(coef_m4$Valor_p[coef_m4$Termino == "ar3"], 3)`). Por AICc y por parsimonia se elige M1. Su media móvil regular es $\hat\theta_1 =$ `r num(coef_m1$Estimacion[1], 3)` (EE `r num(coef_m1$EE[1], 3)`). Ese valor está lejos de $-1$, lo que descarta la sobrediferenciación y confirma $d = 1$. Además, con $\theta_1 =$ `r num(coef_m1$Estimacion[1], 2)` una MA(1) tiene $\rho_1 =$ `r num(coef_m1$Estimacion[1] / (1 + coef_m1$Estimacion[1]^2))`, lo que explica el $\rho_1$ negativo de la @tbl-diferencias.
+
+```{r}
+#| label: tbl-m1
+#| tbl-cap: "Coeficientes de M1, SARIMA(0,1,1)(0,1,1)$_{12}$ con regresores."
+kable(tabla_coef(fits_2$M1), digits = 4, row.names = FALSE,
+      col.names = c("Término", "Estimación", "EE", "z", "Valor p", "Lím. inf. 95 %",
+                    "Lím. sup. 95 %"))
+```
+
+# Diagnóstico de M1
+
+```{r}
+lb_m1 <- prueba_ljung_box(fits_2$M1)
+e_m1 <- na.omit(residuos_modelo(fits_2$M1))
+jb_m1 <- tseries::jarque.bera.test(e_m1)
+```
+
+```{r}
+#| label: tbl-lb-m1
+#| tbl-cap: "Prueba de Ljung-Box para los residuos de M1. Los grados de libertad descuentan los dos parámetros ARMA."
+kable(lb_m1, digits = 3, row.names = FALSE,
+      col.names = c("Rezagos", "Estadístico", "gl", "Valor p"))
+```
+
+La prueba de Ljung-Box (@tbl-lb-m1) no rechaza en 12 ni en 24 rezagos (valores p de `r num(lb_m1$Valor_p[1], 3)` y `r num(lb_m1$Valor_p[2], 3)`), pero sí en 36 (`r num(lb_m1$Valor_p[3], 3)`). Los residuos de M1 conservan dependencia en los rezagos del tercer año, que la media móvil estacional por sí sola no captura. La prueba de Jarque-Bera da un valor p de `r num(jb_m1$p.value, 3)`. M1 no es un modelo adecuado y se vuelve a la identificación.
+
+# Iteración 3
+
+La dependencia que queda en los rezagos estacionales largos indica que la estructura estacional necesita, además de la media móvil, un término autorregresivo. M5 probó el autorregresivo estacional en lugar de la media móvil. **M6**, SARIMA(0,1,1)(1,1,1)$_{12}$, los incluye a los dos y conserva el resto de M1.
+
+```{r}
+fit_m6 <- Arima(w_obs, order = c(0, 1, 1), seasonal = c(1, 1, 1), xreg = X,
+                method = "ML")
+fits_3 <- list(M6 = fit_m6)
+tabla_3 <- resumen_modelos(fits_3, 3)
+coef_m6 <- tabla_coeficientes(fit_m6)
+raices_m6 <- raices_inversas(fit_m6)
+delta_m6 <- fits_2$M1$aicc - fit_m6$aicc
+```
+
+```{r}
+#| label: tbl-m6
+#| tbl-cap: "Coeficientes de M6, SARIMA(0,1,1)(1,1,1)$_{12}$ con regresores."
+kable(tabla_coef(fit_m6), digits = 4, row.names = FALSE,
+      col.names = c("Término", "Estimación", "EE", "z", "Valor p", "Lím. inf. 95 %",
+                    "Lím. sup. 95 %"))
+```
+
+El AICc de M6 es `r num(fit_m6$aicc, 1)`, `r num(delta_m6, 1)` unidades menor que el de M1. La diferencia supera 2, así que el parámetro adicional se justifica. Todos los coeficientes son significativos (@tbl-m6). Los módulos de las raíces inversas son `r num(raices_m6$Modulo[raices_m6$Polinomio == "MA"], 3)` en la MA regular, `r num(raices_m6$Modulo[raices_m6$Polinomio == "SAR"], 3)` en la AR estacional y `r num(raices_m6$Modulo[raices_m6$Polinomio == "SMA"], 3)` en la MA estacional. Todos son menores que 1, así que el modelo es causal e invertible (Brockwell y Davis, 2016, teorema 3.1.1). El intervalo de la media móvil estacional, [`r num(coef_m6$Li[coef_m6$Termino == "sma1"], 2)`; `r num(coef_m6$Ls[coef_m6$Termino == "sma1"], 2)`], alcanza $-1$. Eso indica que parte de la estacionalidad podría ser determinística, y se tiene en cuenta en el análisis de sensibilidad.
+
+# Diagnóstico de M6
+
+```{r}
+lb_m6 <- prueba_ljung_box(fit_m6)
+e_m6 <- na.omit(residuos_modelo(fit_m6))
+jb_m6 <- tseries::jarque.bera.test(e_m6)
+sw_m6 <- shapiro.test(e_m6)
+
+z_m6 <- residuos_modelo(fit_m6) / sqrt(fit_m6$sigma2)
+atipicos_m6 <- data.frame(Mes = fecha_ent, z = z_m6) |>
+  filter(!is.na(z), abs(z) > 2.5)
+```
+
+```{r}
+#| label: fig-residuos
+#| fig-cap: "Residuos estandarizados de M6, su ACF y su gráfico cuantil-cuantil."
+#| fig-width: 10
+#| fig-height: 7
+datos_res <- data.frame(fecha = fecha_ent, z = z_m6)
+g_res <- ggplot(datos_res, aes(fecha, z)) +
+  geom_hline(yintercept = c(-2.5, 0, 2.5), linetype = c("dashed", "solid", "dashed"),
+             color = "grey50") +
+  geom_line(color = "purple", na.rm = TRUE) +
+  geom_point(color = "purple", size = 0.8, na.rm = TRUE) +
+  labs(x = "Fecha", y = "Residuo estandarizado") +
+  theme_minimal()
+cor_res <- graficar_correlaciones(z_m6, m = 36)
+g_qq <- ggplot(data.frame(z = as.numeric(na.omit(z_m6))), aes(sample = z)) +
+  stat_qq(color = "purple") +
+  stat_qq_line(color = "grey40") +
+  labs(x = "Cuantil teórico", y = "Cuantil muestral") +
+  theme_minimal()
+g_res / (cor_res$grafico[[1]] | g_qq)
+```
+
+```{r}
+#| label: tbl-lb-m6
+#| tbl-cap: "Pruebas sobre los residuos de M6."
+tabla_diag <- rbind(
+  data.frame(Prueba = paste0("Ljung-Box, ", lb_m6$Rezagos, " rezagos"),
+             Estadistico = lb_m6$Estadistico, gl = lb_m6$gl, Valor_p = lb_m6$Valor_p),
+  data.frame(Prueba = "Jarque-Bera", Estadistico = unname(jb_m6$statistic), gl = 2,
+             Valor_p = jb_m6$p.value),
+  data.frame(Prueba = "Shapiro-Wilk", Estadistico = unname(sw_m6$statistic), gl = NA,
+             Valor_p = sw_m6$p.value)
+)
+kable(tabla_diag, digits = 3, row.names = FALSE,
+      col.names = c("Prueba", "Estadístico", "gl", "Valor p"))
+```
+
+Los residuos de M6 fluctúan alrededor de cero sin patrón visible y su ACF no muestra rezagos sistemáticamente fuera de la banda (@fig-residuos). La prueba de Ljung-Box no rechaza la ausencia de autocorrelación en 12, 24 ni 36 rezagos (valores p de `r num(lb_m6$Valor_p[1], 3)`, `r num(lb_m6$Valor_p[2], 3)` y `r num(lb_m6$Valor_p[3], 3)`; @tbl-lb-m6). Ni Jarque-Bera (valor p de `r num(jb_m6$p.value, 3)`) ni Shapiro-Wilk (`r num(sw_m6$p.value, 3)`) rechazan la normalidad, lo que respalda los intervalos gaussianos.
+
+Hay `r nrow(atipicos_m6)` residuos con valor absoluto mayor que 2,5 desviaciones estándar: `r paste0(sapply(atipicos_m6$Mes, mes_texto), " (", num(atipicos_m6$z), ")", collapse = ", ")`. Los tres son diciembres y corresponden al cambio de la prima de diciembre descrito en el paso 2: un diciembre de 2013 débil y dos diciembres más altos de lo que el modelo esperaba cuando la prima subió. No se modelan con variables adicionales, porque el diagnóstico no lo exige y añadirlas sería ajustar el modelo a la muestra. Quedan registrados como atípicos.
+
+# Modelo final
+
+```{r}
+b <- setNames(coef_m6$Estimacion, coef_m6$Termino)
+efecto_pct <- function(x) 100 * (exp(x) - 1)
+pulsos_pct <- efecto_pct(b[grepl("^pulso", names(b))])
+sorteo_ic <- efecto_pct(c(coef_m6$Li[coef_m6$Termino == "sorteos"],
+                          coef_m6$Ls[coef_m6$Termino == "sorteos"]))
+
+ic_final <- ic_lambda_sarima(y_obs, X, orden = c(0, 1, 1), estacional = c(1, 1, 1))
+ll_cero <- ic_final$perfil$logver[ic_final$perfil$lambda == 0]
+
+w_alt <- ts(1000 * BoxCox(y_obs, lambda = ic_final$intervalo[["lambda"]]),
+            start = c(2012, 1), frequency = 12)
+fit_m6_alt <- Arima(w_alt, order = c(0, 1, 1), seasonal = c(1, 1, 1), xreg = X,
+                    method = "ML")
+fit_m1_alt <- Arima(w_alt, order = c(0, 1, 1), seasonal = c(0, 1, 1), xreg = X,
+                    method = "ML")
+sma_alt <- tabla_coeficientes(fit_m6_alt)
+sma_alt <- sma_alt[sma_alt$Termino == "sma1", ]
+lb_m1_alt <- prueba_ljung_box(fit_m1_alt)
+
+especificaciones <- rbind(tabla_1, resumen_modelos(fits_2, 2), tabla_3)
+especificaciones$Decision <- "Descartado"
+especificaciones$Decision[especificaciones$Iteracion == 1 &
+                            especificaciones$Modelo == mejor_1] <- "Mejor de la iteración; raíz AR cercana a 1"
+especificaciones$Decision[especificaciones$Iteracion == 2 &
+                            especificaciones$Modelo == "M1"] <- "Elegido; falla Ljung-Box en 36 rezagos"
+especificaciones$Decision[especificaciones$Iteracion == 3] <- "Modelo final"
+```
+
+## Ecuación del modelo
+
+El modelo final es una regresión con errores SARIMA(0,1,1)(1,1,1)$_{12}$ para el logaritmo de las ventas nacionales:
+
+$$
+\log y_t = \beta\, c_t + \sum_{j} \omega_j P_t^{(j)} + \eta_t, \qquad
+(1 - \Phi_1 B^{12})\,\nabla \nabla_{12}\, \eta_t = (1 + \theta_1 B)(1 + \Theta_1 B^{12})\, \varepsilon_t,
+$$
+con $\hat\theta_1 =$ `r num(b["ma1"], 3)`, $\hat\Phi_1 =$ `r num(b["sar1"], 3)`, $\hat\Theta_1 =$ `r num(b["sma1"], 3)`, $\hat\beta =$ `r num(b["sorteos"], 4)` y $\hat\sigma^2 =$ `r num(fit_m6$sigma2, 5)`, estimado con los `r div$t1` meses del entrenamiento.
+
+## Efecto del número de sorteos
+
+Cada sorteo ordinario adicional en el mes se asocia con un aumento de `r num(efecto_pct(b["sorteos"]), 1)` % en las ventas (intervalo al 95 % de `r num(sorteo_ic[1], 1)` % a `r num(sorteo_ic[2], 1)` %), con los demás componentes constantes. Esto es una asociación y no un efecto causal. Como el modelo diferencia también la covariable, el coeficiente se identifica con los cambios de $c_t$ entre meses consecutivos y frente al mismo mes del año anterior, y no con su nivel, que se confundiría con la tendencia.
+
+## Efecto de la intervención de 2020
+
+Los pulsos de 2020 estiman caídas de `r num(-pulsos_pct[1], 0)` % en marzo, `r num(-pulsos_pct[2], 0)` % en mayo, `r num(-pulsos_pct[3], 0)` % en junio, `r num(-pulsos_pct[4], 0)` % en julio y `r num(-pulsos_pct[5], 0)` % en agosto, frente a lo que el modelo esperaba sin la interrupción. Abril, sin sorteos, no se estima.
+
+## Revisión de $\lambda$ con el modelo final
+
+Como $\lambda$ se eligió con la estructura de referencia, se revisa con la estructura final. Con M6, la verosimilitud perfilada da $\hat\lambda =$ `r num(ic_final$intervalo["lambda"])` con intervalo [`r num(ic_final$intervalo["inf"])`; `r num(ic_final$intervalo["sup"])`]. El intervalo deja fuera el 0 por poco: la log-verosimilitud en $\lambda = 0$ está `r num(-ll_cero)` unidades por debajo del máximo, frente a un corte de `r num(qchisq(0.95, 1) / 2)`. Se probó entonces la alternativa con $\lambda =$ `r num(ic_final$intervalo["lambda"])`. Con esa transformación, M1 tampoco pasa la prueba de Ljung-Box en 36 rezagos (valor p de `r num(lb_m1_alt$Valor_p[3], 3)`), y en M6 la media móvil estacional llega a $\hat\Theta_1 =$ `r num(sma_alt$Estimacion, 3)`, prácticamente $-1$: el modelo deja de ser invertible y la diferencia estacional sobraría. Con el logaritmo, M6 es invertible y pasa el diagnóstico, así que se mantiene $\lambda = 0$. La alternativa queda para el análisis de sensibilidad.
+
+## Especificaciones exploradas
+
+La @tbl-especificaciones resume las `r nrow(especificaciones)` especificaciones estimadas en las tres iteraciones, todas con el entrenamiento, con los mismos regresores y por máxima verosimilitud. El AICc solo se compara dentro de cada iteración con los mismos órdenes de diferenciación. La regla fue elegir el menor AICc, preferir el modelo con menos parámetros cuando la diferencia es menor que 2 y exigir que el elegido pase el diagnóstico.
+
+```{r}
+#| label: tbl-especificaciones
+#| tbl-cap: "Especificaciones exploradas en las tres iteraciones."
+kable(especificaciones[, c("Iteracion", "Modelo", "Especificacion", "K", "AICc",
+                           "LB12", "LB24", "Decision")],
+      row.names = FALSE, digits = c(0, 0, 0, 0, 1, 3, 3, 0),
+      col.names = c("Iteración", "Modelo", "Especificación", "K", "AICc",
+                    "LB(12) p", "LB(24) p", "Decisión"))
+```
+
+# Validación
+
+```{r}
+options(OutDec = ",", knitr.kable.NA = "")
+num <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",",
+                                  big.mark = ".")
+valor_p <- function(p) ifelse(is.na(p), "NA", ifelse(p < 0.0001, "< 0,0001", num(p, 4)))
+```
+
+# Parámetros de la validación (se declaran aquí y no se tocan después)
+
+```{r}
+M_BASE <- 5000      # trayectorias simuladas en el análisis principal
+M_SENS <- 1000      # trayectorias en los escenarios de sensibilidad
+# Para probar que todo corre: M_BASE <- 200; M_SENS <- 200 (y borrar ../resultados/)
+```
+
+# Datos y regresores
+
+Se usa la serie nacional completa (174 meses) y la misma matriz de regresores de la sección anterior (sorteos y pulsos de 2020), construida ahora para todos los meses. Los sorteos y los pulsos son conocidos antes de cada origen, así que no hay información del futuro en $X$.
+
+```{r}
+#| label: datos
+base_filtrada <- read.csv("../datos/base_filtrada.csv")
+obs <- base_filtrada |> mutate(fecha = yearmonth(make_date(anio, mes, 1)))
+div <- dividir_datos(obs)
+
+fechas <- as.Date(div$serie$fecha)
+y0 <- div$serie$ventas_mill
+y0[fechas == as.Date("2020-04-01")] <- 0     # abril de 2020: cero observado (sin sorteos)
+stopifnot(!anyNA(y0), length(y0) == 174, div$t1 == 144)
+datos <- data.frame(fecha = fechas, y0 = y0)
+
+sorteos <- contar_sorteos(year(fechas), month(fechas))
+meses_2020 <- as.Date(c("2020-03-01", "2020-05-01", "2020-06-01",
+                        "2020-07-01", "2020-08-01"))
+X_full <- as.matrix(construir_regresores(fechas, sorteos, meses_2020))
+stopifnot(nrow(X_full) == 174, ncol(X_full) == 6)
+colnames(X_full)
+```
+
+# Protocolo de la validación
+
+- **Especificación.** La del modelo final de la sección anterior, SARIMA(0,1,1)(1,1,1)$_{12}$ con sorteos y pulsos, elegida con los 144 meses de entrenamiento (hasta diciembre de 2023). Como el primer origen es diciembre de 2023, esa elección no usa ningún dato de los meses que se pronostican. Los órdenes quedan fijos y los parámetros se **reestiman en cada origen**.
+- **Transformación.** $\lambda = 0$ (logaritmo), fijado con el entrenamiento. No se reestima en los orígenes.
+- **Orígenes.** $R = 25$, de diciembre de 2023 (`T = 144`) a diciembre de 2025 (`T = 168`). Último mes pronosticado: junio de 2026.
+- **Acumulado.** $h = 3$ y $h = 6$. El pronóstico es la media de 5000 acumulados simulados y el intervalo, sus cuantiles. Con innovaciones normales y parámetros tomados como verdaderos, la simulación usa los pesos $\psi$ de la Proposición 3 (se verifica en cada origen contra `predict()`).
+- **Referentes.** Ingenuo estacional del acumulado, y ETS elegido por AICc sobre la serie + 1 millón de pesos.
+- **MASE.** Escalador del ingenuo estacional del acumulado, calculado con el entrenamiento de cada origen.
+- **Decisión.** El SARIMA mejora a un referente en un horizonte si su MASE es menor y la prueba de Diebold y Mariano unilateral, corregida por horizonte, rechaza al 5 %.
+
+```{r}
+#| label: base
+#| message: false
+#| warning: false
+P_base <- preparar_escenario("base", datos, X_full)
+stopifnot(P_base$T1 == div$t1)          # mismo punto de partida que el entrenamiento
+val <- con_cache("../resultados/val_base.rds",
+                 correr_validacion(P_base, M = M_BASE, verbose = FALSE))
+res <- val$res
+met <- tabla_metricas(res)
+cob <- tabla_cobertura(res)
+dmt <- tabla_dm(res)
+```
+
+# Conclusión
+
+```{r}
+#| label: conclusion
 #| results: asis
-library(knitr)
-
-# Función segura para calcular z evitando sqrt() sobre varianzas <= 0 o NA
-calcular_z <- function(f) {
-  v  <- diag(f$var.coef)
-  ee <- ifelse(is.na(v) | v <= 0, NA_real_, sqrt(v))
-  coef(f) / ee
-}
-
-fmt   <- function(x) formatC(x, format = "g", digits = 3)
-orden <- names(fits)[order(sapply(fits, function(f) f$aicc))]
-
-# Tablas detalladas por modelo
-for (n in orden) {
-  f <- fits[[n]]
-  a <- f$arma
-  b <- coef(f)
-  z <- calcular_z(f)
-
-  tab <- data.frame(
-    Término    = names(b),
-    Estimación = fmt(b),
-    z          = round(z, 2),
-    `Valor p`  = round(2 * pnorm(-abs(z)), 4),
-    check.names = FALSE
-  )
-
-  cat("\n\n**", n, " · SARIMA(", a[1], ",", a[6], ",", a[2], ")(",
-      a[3], ",", a[7], ",", a[4], ")[", a[5], "] · AICc = ",
-      round(f$aicc, 1), "**\n\n", sep = "")
-  cat(kable(tab, row.names = FALSE, align = "lrrr"), sep = "\n")
-}
+nom_ref <- c(snaive = "el ingenuo estacional", ets = "el ETS")
+frases <- vapply(seq_len(nrow(dmt)), function(i) {
+  d <- dmt[i, ]
+  sprintf("A %d meses el SARIMA con sorteos %s a %s (MASE %s frente a %s, razón %s; DM* = %s, valor p %s).",
+          d$h, ifelse(d$mejora, "mejora", "no mejora"), nom_ref[d$referente],
+          num(d$MASE_sarima, 3), num(d$MASE_ref, 3), num(d$razon_MASE, 2),
+          num(d$DM, 2), valor_p(d$p))
+}, character(1))
+cat(paste(frases, collapse = " "))
 ```
 
+A 3 meses el SARIMA con sorteos no mejora a el ingenuo estacional (MASE 0,337 frente a 0,502, razón 0,67; DM* = -1,23, valor p 0,1156). A 3 meses el SARIMA con sorteos mejora a el ETS (MASE 0,337 frente a 0,434, razón 0,78; DM* = -2,40, valor p 0,0123). A 6 meses el SARIMA con sorteos no mejora a el ingenuo estacional (MASE 0,309 frente a 0,493, razón 0,63; DM* = -1,18, valor p 0,1253). A 6 meses el SARIMA con sorteos no mejora a el ETS (MASE 0,309 frente a 0,313, razón 0,99; DM* = -0,01, valor p 0,4950).
+
+Con $R = 25$ orígenes la prueba tiene poca potencia: no rechazar no es evidencia de que los modelos sean iguales.
+
+# Origen móvil
+
 ```{r}
-# Tabla resumen comparativa de criterios
-tabla_criterios <- data.frame(
-  Modelo = names(fits),
-  Especificación = sapply(fits, function(f) {
-    a <- f$arma
-    sprintf("SARIMA(%d,%d,%d)(%d,%d,%d)[%d]",
-            a[1], a[6], a[2], a[3], a[7], a[4], a[5])
-  }),
-  K    = sapply(fits, function(f) length(coef(f))),
-  AICc = sapply(fits, function(f) f$aicc),
-  BIC  = sapply(fits, function(f) f$bic),
-  `Coef. signif.` = sapply(fits, function(f) {
-    z <- calcular_z(f)
-    if (length(z) == 0 || any(is.na(z))) return("Error est. inválido")
-    ifelse(all(abs(z) > 1.96), "Sí", "No")
-  }),
-  check.names = FALSE
+#| label: tbl-metricas
+#| tbl-cap: "MASE, RMSE (millones de pesos) y MAPE (%) del acumulado, sobre los 25 orígenes."
+tm <- met |> mutate(modelo = etiquetas_modelo[modelo])
+kable(tm, digits = c(0, 0, 0, 3, 0, 2), format.args = list(decimal.mark = ",", big.mark = "."),
+      col.names = c("Modelo", "h", "R", "MASE", "RMSE", "MAPE (%)"))
+```
+
+El MASE muestra que los tres métodos tienen un error inferior al del ingenuo estacional de referencia (\(<1\)). A 3 meses, el SARIMA presenta el menor MASE (0,337), seguido de ETS (0,434) y del ingenuo (0,502). A 6 meses, SARIMA (0,309) y ETS (0,313) quedan prácticamente empatados y ambos superan al ingenuo (0,493). En ambos horizontes, SARIMA mantiene el mejor desempeño frente al ingenuo.
+
+El RMSE confirma que SARIMA es el mejor a 3 meses (7.541), mientras que a 6 meses ETS presenta el menor valor (11.518), seguido de SARIMA (12.925). Sin embargo, SARIMA sigue siendo mejor que el ingenuo en ambos horizontes. La diferencia entre MASE y RMSE a 6 meses sugiere que algunos errores individuales de SARIMA podrían ser mayores, aspecto que se revisa mediante los errores por origen.
+
+El MAPE de SARIMA es 2,65\% a 3 meses y 2,33\% a 6 meses, inferior al ETS y al ingenuo estacional. Estos valores se mantienen dentro del rango esperado y por debajo del umbral de revisión de 7,5\%. En conjunto, las métricas muestran un buen desempeño de SARIMA, especialmente frente al ingenuo estacional.
+
+```{r}
+#| label: fig-acumulados
+#| fig-cap: "Acumulado observado (gris) y pronosticado (morado) por origen, con intervalos al 80 y 95 %."
+#| fig-height: 6
+#| fig-width: 10
+grafico_acumulados(res)
+```
+
+La Figura muestra los valores observados y pronosticados para los horizontes de 3 y 6 meses. El acumulado observado presenta un comportamiento estacional, con aumentos asociados a la inclusión de meses de mayores ventas dentro de la ventana de pronóstico.
+
+El SARIMA con sorteos sigue más de cerca los valores observados y presenta los intervalos más estrechos de los tres modelos. Las principales discrepancias se concentran alrededor de mediados de 2024 y finales de 2025. El ETS reproduce la evolución general, pero presenta intervalos más amplios, especialmente en algunos orígenes de 2024. El ingenuo estacional muestra mayores diferencias respecto a los valores observados y también intervalos más amplios.
+
+En conjunto, la figura muestra que SARIMA presenta el mejor comportamiento visual entre los tres modelos.
+
+```{r}
+#| label: fig-error
+#| fig-cap: "Error absoluto escalado por el escalador del MASE, por origen."
+#| fig-height: 5
+grafico_error_origen(res)
+```
+
+La Figura muestra el error absoluto escalado en los distintos orígenes de pronóstico. El SARIMA con sorteos presenta errores bajos en la mayor parte del período y supera a los otros modelos en muchos orígenes, aunque registra dos picos importantes alrededor de mediados de 2024 y finales de 2025. El ETS muestra un comportamiento más estable, mientras que el ingenuo estacional presenta mayor variabilidad, especialmente al inicio de la validación.
+
+Los errores grandes del SARIMA se concentran en pocos orígenes, lo que explica que a 6 meses su MASE sea similar al del ETS, pero su RMSE sea mayor. Estos picos deben contrastarse con los meses incluidos en cada acumulado para determinar si coinciden con diciembre o con cambios en el nivel de las ventas. El MAPE de SARIMA, de 2,65\% a 3 meses y 2,33\% a 6 meses, se encuentra dentro del rango de 2\% a 7\%  y es inferior al del ingenuo estacional, por lo que no se activa la regla de revisión.
+
+```{r}
+#| label: ets-spec
+#| tbl-cap: "Especificaciones ETS elegidas por AICc en los 25 orígenes."
+kable(as.data.frame(table(ETS = val$ets_spec$spec)), col.names = c("ETS", "Orígenes"))
+```
+
+El modelo ETS seleccionado por AICc cambia entre los 25 orígenes: ETS(M,N,M) aparece en 8, ETS(A,N,A) en 7, ETS(M,A,M) en 6 y ETS(A,A,A) en 4. Todos incluyen estacionalidad, que es aditiva en 11 casos y multiplicativa en 14. En ninguno se selecciona una tendencia amortiguada. Además, se incluye tendencia en 10 orígenes y no en los otros 15.
+
+Por tanto, el ETS debe entenderse como un procedimiento que selecciona el modelo con menor AICc en cada origen, y no como un modelo fijo. Esto también debe tenerse en cuenta al compararlo con el SARIMA, cuya especificación se mantiene fija en todos los orígenes.
+
+```{r}
+#| label: parametros
+#| tbl-cap: "Estabilidad de los parámetros del SARIMA entre orígenes."
+par_res <- val$parametros |>
+  tidyr::pivot_longer(-origen, names_to = "parametro", values_to = "valor") |>
+  group_by(parametro) |>
+  summarise(minimo = min(valor), mediana = median(valor), maximo = max(valor), .groups = "drop")
+kable(par_res, digits = 3)
+```
+
+Los parámetros del SARIMA se mantienen bastante estables en los 25 orígenes. La media móvil regular varía entre \(-0,688\) y \(-0,642\), el autorregresivo estacional entre \(0,446\) y \(0,516\), y el coeficiente de los sorteos entre \(0,016\) y \(0,018\). Esto significa que cada sorteo adicional se asocia con un aumento aproximado de 1,6 % a 1,8 % en las ventas.
+
+La principal variación se presenta en la media móvil estacional, que toma valores entre \(-1,000\) y \(-0,826\), con una mediana de \(-0,941\). Estos valores están más cerca de \(-1\) que el valor estimado con el conjunto de entrenamiento (\(-0,839\)). Esto sugiere que, al incorporar nuevas observaciones, el componente estacional se acerca al límite de invertibilidad. Por tanto, la diferencia estacional podría estar capturando parte de la estacionalidad de forma excesiva, aspecto que se revisa en el análisis de sensibilidad.
+
+Si $\hat\Theta_1$ (`sma1`) se acerca a $-1$ en algún origen, el modelo deja de ser invertible ahí; se reporta y se discute junto con el resultado de $\lambda = -0{,}5$ de la sensibilidad.
+
+# Cobertura empírica
+
+```{r}
+#| label: tbl-cobertura
+#| tbl-cap: "Cobertura empírica de los intervalos de predicción del acumulado. Entre paréntesis, intervalo exacto al 95 % para la proporción."
+tc <- cob |>
+  mutate(modelo = etiquetas_modelo[modelo],
+         c80 = sprintf("%s (%s; %s)", num(cob80, 2), num(lo80, 2), num(hi80, 2)),
+         c95 = sprintf("%s (%s; %s)", num(cob95, 2), num(lo95, 2), num(hi95, 2))) |>
+  select(modelo, h, R, c80, c95)
+kable(tc, col.names = c("Modelo", "h", "R", "Cobertura al 80 %", "Cobertura al 95 %"),
+      align = "lrrrr")
+```
+
+La Tabla  muestra que los intervalos de predicción no son más estrechos de lo que declaran. Al 95\%, los tres métodos cubren el valor observado en los 25 orígenes y en ambos horizontes (cobertura de 1,00); con 25 orígenes el intervalo exacto es (0,86; 1,00), que contiene el nivel nominal, de modo que la evidencia no permite afirmar que la cobertura difiera de 0,95. Al 80\%, el SARIMA con sorteos cubre 0,92 a 3 meses y 0,96 a 6 meses, valores compatibles con el nivel nominal en el primer caso y en el límite en el segundo, mientras que el ETS (1,00 en ambos horizontes) y el ingenuo estacional a 3 meses (1,00) tienen un límite inferior de 0,86, por encima del 0,80 nominal, lo que indica intervalos más anchos de lo necesario. En ningún caso se observa subcobertura. Por tanto, los intervalos pueden leerse como una cota prudente: la secretaría puede confiar en que el rango dado contiene el valor observado, aunque es probable que reserve más margen del necesario. Estas conclusiones deben leerse con cautela, porque con 25 orígenes la cobertura se estima con poca precisión y los acumulados de orígenes consecutivos se traslapan, por lo que no son independientes.
+
+Con 25 orígenes, la cobertura de un intervalo al 95 % tiene un margen de error de cerca de $\pm 0{,}09$, y los acumulados de orígenes consecutivos se traslapan, así que las observaciones no son independientes. Una cobertura de 0,92 frente a 0,95 no es evidencia de nada; una de 0,68 sí lo es. Los intervalos suponen innovaciones normales y parámetros conocidos.
+
+# Prueba de Diebold y Mariano
+
+Pérdida absoluta, $d_T = |e_T^{\text{SARIMA}}| - |e_T^{\text{ref}}|$, $H_0: E(d_T) = 0$ frente a $H_1: E(d_T) < 0$, con la corrección de Harvey, Leybourne y Newbold (1997) para $h$ y $R$ pequeños, contra una $t$ con $R - 1 = 24$ grados de libertad. SARIMA y los dos referentes no son modelos anidados, así que los supuestos de la prueba original se cumplen. Con $R = 25$, la potencia es baja.
+
+```{r}
+#| label: tbl-dm
+#| tbl-cap: "Diebold y Mariano corregida por horizonte. La columna final aplica la regla de decisión del proyecto."
+td <- dmt |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p = valor_p(p), mejora = ifelse(mejora, "Mejora", "No mejora"))
+kable(td, digits = c(0, 0, 0, 3, 3, 2, 2, 0, 0), row.names = FALSE,
+      col.names = c("h", "Referente", "R", "MASE SARIMA", "MASE referente", "Razón",
+                    "DM*", "Valor p", "Decisión"))
+```
+
+La Tabla reporta la prueba de Diebold y Mariano unilateral, con pérdida absoluta y corrección de Harvey, Leybourne y Newbold por horizonte, sobre los 25 orígenes. A 3 meses, el SARIMA con sorteos tiene un error absoluto significativamente menor que el del ETS (DM* = -2,40; p = 0,0123), con una razón de MASE de 0,78, por lo que según la regla definida mejora a ese referente en ese horizonte. Frente al ingenuo estacional, en cambio, la razón de MASE de 0,67 a 3 meses y de 0,63 a 6 meses no se distingue del ruido muestral al 5\% (DM* = -1,23, p = 0,1156 y DM* = -1,18, p = 0,1253), de modo que no se encuentra evidencia suficiente de que el SARIMA mejore al ingenuo estacional. A 6 meses frente al ETS, la diferencia es prácticamente nula (DM* = -0,01; p = 0,4950; razón de MASE de 0,99). Con solo 25 orígenes la prueba tiene poca potencia, de modo que no rechazar la hipótesis nula no constituye evidencia de que los modelos sean igual de precisos; indica únicamente que, con esta muestra, la diferencia observada no se distingue del azar.
+
+
+```{r}
+#| label: chequeo-dm
+#| tbl-cap: "Comprobación: valor p propio frente a forecast::dm.test (power = 1)."
+kable(chequeo_dm(res), digits = 4)
+```
+
+## Fragilidad: ¿depende de tres orígenes?
+
+```{r}
+#| label: tbl-fragilidad
+#| tbl-cap: "Se retiran los 3 orígenes en que el SARIMA más gana y se repite la prueba."
+fr <- fragilidad_dm(res, k = 3) |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p_completo = valor_p(p_completo), p_sin_k = valor_p(p_sin_k))
+kable(fr, digits = 3, col.names = c("h", "Referente", "Retirados", "Valor p (completo)",
+                                    "Valor p (sin ellos)", "Razón MASE (completo)",
+                                    "Razón MASE (sin ellos)"))
+```
+
+
+Para evaluar la robustez de la prueba de Diebold y Mariano, se retiraron los tres orígenes en que el SARIMA con sorteos obtiene la mayor ventaja sobre cada referente y se repitió la prueba con los 22 restantes. El único resultado significativo, la mejora al ETS a 3 meses (p = 0,0123), no se sostiene: sin esos tres orígenes el valor p es 0,3719 y la razón de MASE pasa de 0,777 a 0,948, por lo que esa conclusión depende de pocos orígenes y debe considerarse frágil. A 6 meses frente al ETS, la razón de MASE pasa de 0,987 a 1,193, es decir, el empate observado se explica por tres orígenes donde el SARIMA acierta especialmente bien, y en los demás el ETS tiene menor error. Frente al ingenuo estacional, la razón de MASE se mantiene por debajo de 1 en ambos horizontes (0,806 y 0,718), pero la diferencia no es significativa ni con todos los orígenes ni sin los tres más favorables. En conjunto, la ventaja del SARIMA es más clara frente al ingenuo estacional que frente al ETS, y en ningún caso es estadísticamente sólida con 25 orígenes.
+
+# Análisis de sensibilidad
+
+Se repite la validación completa (mismos 25 orígenes salvo donde se indica) bajo siete configuraciones. Se reporta la razón de MASE entre SARIMA y referente (que no depende de la escala del escalador, que cambia entre escenarios) y la DM.
+
+| Escenario | Qué cambia |
+|---|---|
+| `base` | Ventana creciente, $\lambda = 0$ |
+| `ventana_96` | Ventana deslizante de 96 meses |
+| `sin_2020` | Marzo a agosto de 2020 tratados como ausentes en todos los modelos (sin pulsos) |
+| `sin_jul_2025` | Julio de 2025 neutralizado con un pulso propio en el SARIMA e interpolado en ETS e ingenuo; se retiran de la evaluación los pares (origen, h) cuyo acumulado lo incluye |
+| `hasta_abr_26` | Serie hasta abril de 2026 (172 meses), antes del faltante del Quindío; se conservan 25 orígenes (`T` de 142 a 166) |
+| `deflactado` | Serie en pesos constantes de diciembre de 2023 (necesita `../datos/ipc.csv`) |
+| `lambda_m05` | $\lambda = -0{,}5$ en el SARIMA |
+
+```{r}
+#| label: escenarios
+#| message: false
+#| warning: false
+escenarios <- list(
+  base         = list(),
+  ventana_96   = list(W = 96),
+  sin_2020     = list(excluir = seq(as.Date("2020-03-01"), as.Date("2020-08-01"), by = "month")),
+  sin_jul_2025 = list(excluir = as.Date("2025-07-01"), excluir_sarima = "pulso"),
+  hasta_abr_26 = list(N = 172),
+  lambda_m05   = list(lambda = -0.5)
 )
 
-tabla_criterios <- tabla_criterios[order(tabla_criterios$AICc), ]
+# IPC (columnas: anio, mes, ipc), serie empalmada en base dic-2018 = 100.
+# Si el archivo no está, se omite el escenario (y el informe debe decirlo).
+ruta_ipc <- "../datos/ipc.csv"
+if (file.exists(ruta_ipc)) {
+  ipc <- validar_ipc(ruta_ipc, fechas)
+  escenarios$deflactado <- list(deflactar = list(ipc = ipc,
+                                                 base = ipc[fechas == as.Date("2023-12-01")]))
+} else {
+  message("No hay ../datos/ipc.csv: se omite el escenario deflactado.")
+}
 
-kable(tabla_criterios, row.names = FALSE, digits = 1, align = "llrrrc")
+# Un archivo de caché por escenario; los escenarios fallidos no se guardan.
+esc_run <- escenarios[names(escenarios) != "base"]
+sens <- lapply(setNames(names(esc_run), names(esc_run)), function(nm)
+  con_cache(sprintf("../resultados/val_%s.rds", nm),
+            correr_escenarios(esc_run[nm], datos, X_full, M = M_SENS)[[nm]],
+            valido = function(x) is.null(x$error)))
+sens$base <- val                       # el escenario base ya se corrió con M_BASE trayectorias
+sens <- sens[names(escenarios)]
+fallidos <- names(sens)[vapply(sens, escenario_fallido, logical(1))]
+if (length(fallidos)) for (nm in fallidos) message(nm, ": ", sens[[nm]]$error)
+rs <- resumen_sensibilidad(sens)
 ```
-
-### Holt-winter aditivo
 
 ```{r}
-# Holt-Winters aditivo sobre y_nac (ts mensual) con lambda_nacional
-hw_fit <- ets(y_nac, model = "AAA", damped = FALSE, lambda = lambda_nacional)
-
-# Tabla de parámetros de suavizamiento
-tab_hw <- data.frame(
-  Parámetro  = c("α (nivel)", "β (tendencia)", "γ (estacionalidad)"),
-  Estimación = round(hw_fit$par[c("alpha", "beta", "gamma")], 4)
-)
-kable(tab_hw, row.names = FALSE, align = "lr")
-
-# Resumen del ajuste
-kable(data.frame(
-  Modelo = "Holt-Winters aditivo (ETS A,A,A)",
-  K      = length(hw_fit$par),
-  AICc   = hw_fit$aicc,
-  BIC    = hw_fit$bic
-), row.names = FALSE, digits = 1, align = "lrrr")
+#| label: tbl-sensibilidad
+#| tbl-cap: "Sensibilidad de la comparación SARIMA frente a cada referente. La última columna marca si la decisión difiere de la del escenario base."
+ts_ <- rs |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p = valor_p(p),
+         mejora = ifelse(mejora, "Mejora", "No mejora"),
+         cambia = ifelse(cambia, "Sí", "No")) |>
+  select(escenario, h, referente, R, razon_MASE, p, mejora, cob95_sarima, cambia)
+kable(ts_, digits = c(0, 0, 0, 0, 3, 0, 0, 2, 0), row.names = FALSE,
+      col.names = c("Escenario", "h", "Referente", "R", "Razón MASE", "Valor p",
+                    "Decisión", "Cobertura 95 % SARIMA", "¿Cambia?"))
 ```
-
-## Residuos
-
-### M1: SARIMA(0,1,1)(0,1,1)$_{12}$
 
 ```{r}
-### M1: SARIMA(0,1,1)(0,1,1)$_{12}$
-
-diag_m1 <- diagnosticar_modelo("M1", fits, serie_nacional)
-diag_m1$panel_res
-diag_m1$g_qq
-kable(diag_m1$tab_jb, row.names = FALSE, digits = 3, align = "lrrrc")
-kable(diag_m1$tab_lb, row.names = FALSE, digits = 3, align = "rrrrc")
+#| label: resumen-cambios
+#| results: asis
+n_cambia <- sum(rs$cambia)
+cat(sprintf("En %d de %d comparaciones (escenario, horizonte, referente) la decisión difiere de la del escenario base.",
+            n_cambia, nrow(rs)))
 ```
+
+Se repitió la validación bajo cinco configuraciones del escenario base. La comparación con el ingenuo estacional es estable: en ninguna configuración la prueba de Diebold y Mariano rechaza al 5\% y por tanto la decisión es siempre "no mejora". Sin embargo, la razón de MASE queda por debajo de 1 en cuatro de las cinco configuraciones (entre 0,52 y 0,78), y los valores p más bajos aparecen al terminar la serie en abril de 2026 (0,0588 a 3 meses y 0,0765 a 6 meses). La excepción es $\lambda = -0{,}5$, donde el SARIMA queda peor que el ingenuo (razón de 1,19 y 1,44). La comparación con el ETS es menos estable: la decisión cambia en 3 de las 20 comparaciones, todas frente a este referente. A 3 meses, la mejora del SARIMA se mantiene con ventana deslizante de 96 meses (razón 0,595; p = 0,0196) y al terminar en abril de 2026 (razón 0,628; p = 0,0108), pero desaparece al tratar marzo a agosto de 2020 como ausentes (razón 1,100; p = 0,8617) y con $\lambda = -0{,}5$ (razón 1,359; p = 0,8999). A 6 meses no hay mejora en el escenario base ni en tres de las otras cuatro configuraciones, y la única en que aparece es la ventana deslizante (razón 0,573; p = 0,0137). El resultado frente al ETS depende, entonces, del tratamiento de 2020, de la longitud de la ventana y de la transformación, lo que concuerda con la fragilidad ya observada al retirar tres orígenes. La cobertura al 95\% del SARIMA se mantiene entre 0,92 y 1,00 en todas las configuraciones. En conjunto, la conclusión de que el SARIMA con sorteos no supera de forma significativa al ingenuo estacional es robusta, mientras que su ventaja sobre el ETS a 3 meses no lo es.
+
+
+
 
