@@ -1,4 +1,4 @@
-# FUNCION PARA DIFERENCIAR SERIE
+# DIFERENCIAR SERIE
 diferenciar_serie <- function(datos, D = 1, d = 1, frecuencia = 12) {
   y <- datos$y
   if (D > 0) y <- diff(y, lag = frecuencia, differences = D)
@@ -18,8 +18,6 @@ diferenciar_serie <- function(datos, D = 1, d = 1, frecuencia = 12) {
   resultado
 }
 
-
-# FUNCION PARA CREAR ETAPAS EN LA DIFERENCIACION
 crear_etapas <- function(datos) {
   list(
     "Original"                          = datos,
@@ -28,34 +26,6 @@ crear_etapas <- function(datos) {
   )
 }
 
-
-# TABLA COMPARATIVA DE DIFERENCIACION
-# Compara la varianza y la ACF del primer rezago en cada etapa.
-tabla_diferenciacion <- function(lista_series) {
-  
-  if (is.null(names(lista_series)) || any(names(lista_series) == "")) {
-    stop("La lista debe tener nombres para identificar cada serie.")
-  }
-  
-  do.call(rbind, lapply(names(lista_series), function(nombre) {
-    
-    etapas <- crear_etapas(lista_series[[nombre]])
-    
-    do.call(rbind, lapply(names(etapas), function(etapa) {
-      
-      y <- etapas[[etapa]]$y
-      
-      data.frame(
-        serie = nombre,
-        etapa = etapa,
-        varianza = stats::var(y),
-        ACF_rezago_1 = as.numeric(
-          stats::acf(y, lag.max = 1, plot = FALSE)$acf[2]
-        )
-      )
-    }))
-  }))
-}
 
 # Panel completo: serie + ACF + PACF 
 panel_serie_completo <- function(datos, titulo, m = 24) {
@@ -93,5 +63,47 @@ diagnostico_df <- function(y, tipo, max_rezagos = 12) {
 }
 
 
+# KPSS. H0: la serie es estacionaria
+diagnostico_kpss <- function(y, tipo) {
+  prueba <- urca::ur.kpss(y, type = tipo, lags = "short")
+  data.frame(
+    KPSS        = prueba@teststat[1],
+    KPSS_crit   = prueba@cval[1, "5pct"],
+    KPSS_rechaza = prueba@teststat[1] > prueba@cval[1, "5pct"]
+  )
+}
+
+pruebas_estacionales <- function(y, max_rezagos = 12) {
+  y <- stats::ts(as.numeric(y), frequency = 12)
+  hegy <- uroot::hegy.test(y, deterministic = c(1, 1, 0),
+                           lag.method = "AIC", maxlag = max_rezagos)
+  ch <- uroot::ch.test(y, type = "trigonometric", pvalue = "RS")
+  data.frame(
+    Prueba = c("HEGY (frecuencia cero)", "HEGY (frecuencias estacionales)",
+               "Canova-Hansen"),
+    H0 = c("Raíz unitaria regular", "Raíces unitarias estacionales",
+           "Estacionalidad estable"),
+    Estadistico = c(hegy$statistics[["t_1"]], hegy$statistics[["F_2:12"]],
+                    ch$statistics[["joint"]]),
+    Valor_p = c(hegy$pvalues[["t_1"]], hegy$pvalues[["F_2:12"]],
+                ch$pvalues[["joint"]])
+  )
+}
 
 
+# Errores de la regresión diferenciados
+errores_regresion <- function(w, xreg, D = 1, d = 0) {
+  dif <- function(z) {
+    z <- stats::ts(as.numeric(z), frequency = 12)
+    if (D > 0) z <- diff(z, lag = 12, differences = D)
+    if (d > 0) z <- diff(z, differences = d)
+    as.numeric(z)
+  }
+  dw <- dif(w)
+  dx <- apply(xreg, 2, dif)
+  ok <- stats::complete.cases(dw, dx)
+  activos <- colSums(abs(dx[ok, , drop = FALSE])) > 0
+  b <- stats::coef(stats::lm(dw[ok] ~ dx[ok, activos]))
+  e <- dw - b[1] - dx[, activos, drop = FALSE] %*% b[-1]
+  as.numeric(e)
+}

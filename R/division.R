@@ -21,11 +21,3 @@ dividir_datos <- function(obs, r = 25, h_max = 6) {
   )
 }
 
-datos_origen <- function(div, k, h) {
-  T_k <- div$origenes[k]
-  list(
-    entren = dplyr::slice_head(div$serie, n = T_k),                    # lo que el modelo puede ver
-    futuro = dplyr::slice(div$serie, (T_k + 1):(T_k + h)),             # meses a pronosticar
-    acumulado_real = sum(div$serie$ventas_mill[(T_k + 1):(T_k + h)])   # A_h(T) observado
-  )
-}

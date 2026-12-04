@@ -11,10 +11,6 @@
 # Convención: las ventas están en millones de pesos corrientes.
 
 
-library(forecast)
-library(dplyr)
-library(lubridate)
-library(ggplot2)
 
 HORIZONTES <- c(3, 6)
 H_MAX      <- max(HORIZONTES)

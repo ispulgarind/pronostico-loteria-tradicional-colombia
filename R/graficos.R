@@ -26,19 +26,17 @@ graficar_correlaciones <- function(datos, m = 24) {
     stop("La serie debe ser numérica.")
   }
   
-  if (any(is.na(datos))) {
-    stop("La serie contiene valores faltantes.")
-  }
-  
-  n <- length(datos)
+  n <- sum(!is.na(datos))
   
   if (m < 1 || m >= n) {
     stop("El número de rezagos debe ser mayor que 0 y menor que n.")
   }
   
   # Calcular ACF y PACF con R
-  acf_resultado <- stats::acf(datos, lag.max = m, plot = FALSE)
-  pacf_resultado <- stats::pacf(datos, lag.max = m, plot = FALSE)
+  acf_resultado <- stats::acf(datos, lag.max = m, plot = FALSE,
+                              na.action = stats::na.pass)
+  pacf_resultado <- stats::pacf(datos, lag.max = m, plot = FALSE,
+                                na.action = stats::na.pass)
   
   # Extraer valores
   acf_valores <- as.numeric(acf_resultado$acf)[-1]
@@ -134,34 +132,3 @@ panel_diagnostico <- function(grafico_serie, resultado_cor) {
 }
 
 
-# FUNCION PARA EL DIAGNOSTIVCO DE CADA LOTERIA
-diagnostico_loteria <- function(archivo, nombre) {
-  
-  # Leer serie
-  serie <- leer_serie(
-    archivo,
-    variable = "ventas",
-    fuente = "Coljuegos",
-    unidad = "pesos"
-  )
-  
-  # Graficar serie
-  grafico <- graficar_serie(
-    serie,
-    paste("Ventas", nombre)
-  )
-  
-  # Calcular ACF y PACF
-  resultado_cor <- graficar_correlaciones(
-    serie$y,
-    m = 24
-  )
-  
-  # Panel de diagnóstico
-  panel <- panel_diagnostico(
-    grafico,
-    resultado_cor
-  )
-  
-  return(panel)
-}
