@@ -1,4 +1,3 @@
-
 # funciones/validacion.R
 # Validación de origen móvil del acumulado a h = 3 y h = 6 meses:
 #   SARIMA(0,1,1)(1,1,1)[12] con sorteos y pulsos de 2020 (M6)
@@ -10,11 +9,13 @@
 # Requiere: forecast, dplyr, lubridate, ggplot2
 # Convención: las ventas están en millones de pesos corrientes.
 
-
+library(forecast)
+library(dplyr)
+library(lubridate)
+library(ggplot2)
 
 HORIZONTES <- c(3, 6)
 H_MAX      <- max(HORIZONTES)
-
 
 # 1. Piezas del SARIMA: pesos psi y simulación exacta de trayectorias
 
@@ -52,10 +53,17 @@ matriz_psi <- function(psi) {
 # de los residuos centrados). Los parámetros se toman como verdaderos.
 # Se verifica que la desviación implícita coincida con el error estándar de
 # predict(); si no coincide, se cae a simulate() con una advertencia.
-sim_sarima <- function(P, idx, T, M, bootstrap = FALSE) {
+sim_sarima <- function(P, idx, T, M, bootstrap = FALSE, ytr = NULL) {
   fut <- (T + 1):(T + H_MAX)
   f1  <- P$fechas[idx[1]]
-  w <- ts(BoxCox(P$y_sarima[idx], P$lambda) * P$escala,
+  ys  <- P$y_sarima[idx]
+  # modo "interpolar": los meses excluidos entran al SARIMA con el valor
+  # interpolado solo con el entrenamiento del origen (abril de 2020 sigue NA)
+  if (isTRUE(P$interp_sarima) && !is.null(ytr)) {
+    rellenar <- is.na(ys) & P$excl[idx]
+    ys[rellenar] <- ytr[rellenar]
+  }
+  w <- ts(BoxCox(ys, P$lambda) * P$escala,
           start = c(year(f1), month(f1)), frequency = 12)
 
   Xtr <- P$X[idx, , drop = FALSE]
@@ -151,7 +159,7 @@ interp_tr <- function(y_tr, f1) {
 preparar_escenario <- function(nombre, datos, X, W = NULL, excluir = NULL, N = NULL,
                                deflactar = NULL, lambda = 0,
                                orden = c(0, 1, 1), estacional = c(1, 1, 1), R = 25,
-                               excluir_sarima = c("ausente", "pulso")) {
+                               excluir_sarima = c("ausente", "pulso", "interpolar")) {
   excluir_sarima <- match.arg(excluir_sarima)
   N      <- if (is.null(N)) nrow(datos) else N
   fechas <- datos$fecha[1:N]
@@ -174,10 +182,14 @@ preparar_escenario <- function(nombre, datos, X, W = NULL, excluir = NULL, N = N
     colnames(Xp) <- paste0("pulso_excl_", format(fechas[excl], "%Y_%m"))
     Xs <- cbind(Xs, Xp)
   }
+  # "interpolar": el mes excluido se rellena en cada origen con la interpolación
+  #   estacional del entrenamiento (ver sim_sarima). No agrega regresores ni deja
+  #   NA al final de la serie: el SARIMA conserva la estructura del escenario base.
   y_sar[fechas == as.Date("2020-04-01")] <- NA   # SARIMA (log)
 
   list(nombre = nombre, N = N, fechas = fechas, y_eval = y, y_ref = y_ref,
        y_sarima = y_sar, excl = excl, X = Xs, W = W,
+       interp_sarima = (excluir_sarima == "interpolar"),
        lambda = lambda, escala = if (lambda == 0) 1 else 1000,
        orden = orden, estacional = estacional, R = R,
        T1 = N - (R + H_MAX - 1))      # R orígenes y H_MAX meses al final
@@ -202,7 +214,7 @@ correr_validacion <- function(P, M = 5000, bootstrap = FALSE, semilla = 2026,
     tr <- tryCatch({
       out <- list()
       if ("sarima" %in% modelos) {
-        s <- sim_sarima(P, idx, T, M, bootstrap)
+        s <- sim_sarima(P, idx, T, M, bootstrap, ytr = ytr)
         out$sarima <- s$paths
         pars[[k]]  <- data.frame(origen = T, t(s$par))
       }
@@ -383,9 +395,8 @@ fragilidad_dm <- function(res, k = 3) {
 
 # 6. Sensibilidad
 
-
 resumen_sensibilidad <- function(lista, base = "base") {
-  lista <- lista[!vapply(lista, escenario_fallido, logical(1))]   
+  lista <- lista[!vapply(lista, escenario_fallido, logical(1))]   # solo los que corrieron
   filas <- lapply(names(lista), function(nm) {
     res <- lista[[nm]]$res
     cob <- res[res$modelo == "sarima" & res$valido, ] |>
@@ -400,7 +411,6 @@ resumen_sensibilidad <- function(lista, base = "base") {
   out$cambia <- out$mejora != out$mejora_base
   out[order(match(out$escenario, names(lista)), out$h, out$referente), ]
 }
-
 
 # 7. Gráficos
 
