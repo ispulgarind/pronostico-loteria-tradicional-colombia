@@ -3,7 +3,12 @@
 # Fecha de descarga: 15-10-2026
 # Nota: Archivo descargado manualmente y guardado sin modificaciones en crudos/.
 
-ruta_crudo <- file.path("datos", "crudos", "Ventas_del_Juego_de_Lotería_Tradicional_20261015.csv")
+ruta_crudo <- file.path(
+  "..",
+  "datos",
+  "crudos",
+  "Ventas_del_Juego_de_Lotería_Tradicional_20261015.csv"
+)
 
 if (!file.exists(ruta_crudo)) {
   stop("No se encontró el archivo en crudos/. Colócalo ahí antes de continuar.")

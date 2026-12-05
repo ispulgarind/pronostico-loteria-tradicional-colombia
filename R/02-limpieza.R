@@ -4,9 +4,12 @@
 
 # Lectura y preparación de los datos
 
-datos <- read.csv("Ventas_del_Juego_de_Lotería_Tradicional_20261015.csv",
-                  header = TRUE,
-                  sep = ",")
+datos <- read.csv(
+  file.path("..", "datos", "crudos",
+            "Ventas_del_Juego_de_Lotería_Tradicional_20261015.csv"),
+  header = TRUE,
+  sep = ","
+)
 
 head(datos)      # Primeras 6 filas
 View(datos)      # Abrir tabla
