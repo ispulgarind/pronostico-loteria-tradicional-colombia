@@ -1366,10 +1366,6 @@ escenarios <- list(
   sin_jul_2025 = list(excluir = as.Date("2025-07-01"), excluir_sarima = "interpolar"),
   hasta_abr_26 = list(N = 172),
   lambda_m05   = list(lambda = -0.5),
-  # Sin diferencia estacional (D = 0) y con indicadores mensuales; (P, Q) = (1, 1) como en M6
- # seas_det     = list(estacional = c(1, 0, 1), dummies_mensuales = TRUE)
-  lambda_m05   = list(lambda = -0.5),
-  # Sin diferencia estacional (D = 0) y con indicadores mensuales; (P, Q) = (1, 1) como en M6
   seas_det     = list(estacional = c(1, 0, 1), dummies_mensuales = TRUE)
 )
 
