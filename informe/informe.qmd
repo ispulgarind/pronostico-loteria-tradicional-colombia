@@ -1649,3 +1649,160 @@ Las dos estimaciones muestran una reducción importante de las ventas durante el
 La pérdida acumulada estimada corresponde a ventas que no se realizaron frente al escenario esperado por el modelo. Esta cifra no equivale directamente a una pérdida de ingresos para los fondos de salud, ya que los derechos de explotación se calculan aplicando las tarifas correspondientes sobre la base establecida.
 
 Los resultados deben interpretarse con tres cautelas. Primero, la comparación se realiza frente a un escenario esperado y no frente a un grupo de control, por lo que no es posible atribuir toda la diferencia exclusivamente a la interrupción de los sorteos. Segundo, el contrafactual utiliza la especificación M6 estimada con los datos disponibles hasta febrero de 2020, sin volver a seleccionar el modelo. Tercero, los valores están expresados en pesos corrientes, por lo que también incorporan los cambios de precios del periodo.
+
+
+
+# Pronóstico del acumulado con el ingenuo estacional
+
+Según la regla de decisión establecida para la validación, el SARIMA con número de sorteos presenta un MASE menor que el ingenuo estacional en los horizontes de 3 y 6 meses. Sin embargo, las pruebas de Diebold-Mariano no muestran una mejora estadísticamente significativa frente a este referente (valores p de 0,1156 y 0,1253, respectivamente). Por esta razón, se conserva el ingenuo estacional como método principal para el pronóstico. Este método estima las ventas acumuladas repitiendo las ventas de los mismos meses del año anterior. El pronóstico se realiza desde diciembre de 2023 y se compara con los valores observados en los meses reservados para validación.
+
+## Error del ingenuo y supuestos del intervalo gaussiano
+
+```{r}
+M_pron <- 5000
+excluir_2020 <- TRUE   # decisión declarada: no se usan errores que tocan marzo a agosto de 2020
+T_ent <- length(y_obs)
+afect <- fecha_ent >= as.Date("2020-03-01") & fecha_ent <= as.Date("2020-08-01")
+real_n <- validacion_nacional$ventas_mill[1:6]
+
+# Errores del ingenuo del acumulado en el entrenamiento: S_h(t) - S_h(t - 12)
+errores_ing <- function(h) {
+  S <- as.numeric(stats::filter(y_obs, rep(1, h), sides = 1))
+  A <- as.numeric(stats::filter(as.numeric(afect), rep(1, h), sides = 1)) > 0
+  t <- (h + 12):T_ent
+  e <- S[t] - S[t - 12]
+  ok <- !is.na(e)
+  if (excluir_2020) ok <- ok & !(A[t] | A[t - 12])
+  data.frame(t = t, e = e, nivel = S[t - 12])[ok, ]
+}
+
+# Pronóstico del acumulado: lo vendido en los mismos h meses del año anterior
+pron_ing <- function(h) sum(y_obs[(T_ent - 12 + 1):(T_ent - 12 + h)])
+
+e3 <- errores_ing(3); e6 <- errores_ing(6)
+
+# Diferencias estacionales mensuales (innovaciones del ingenuo)
+d_mens <- y_obs[13:T_ent] - y_obs[1:(T_ent - 12)]
+ok_m <- !(afect[13:T_ent] | afect[1:(T_ent - 12)]) & !is.na(d_mens)
+lb_ing <- Box.test(d_mens[ok_m], lag = 12, type = "Ljung-Box")
+
+sw3 <- shapiro.test(e3$e);  sw6 <- shapiro.test(e6$e)
+het3 <- cor.test(abs(e3$e), e3$nivel, method = "spearman", exact = FALSE)
+het6 <- cor.test(abs(e6$e), e6$nivel, method = "spearman", exact = FALSE)
+
+tabla_sup_n <- data.frame(
+  Supuesto = c("Innovaciones mensuales incorrelacionadas",
+               "Errores del acumulado normales (h = 3)",
+               "Errores del acumulado normales (h = 6)",
+               "Varianza constante (h = 3)", "Varianza constante (h = 6)"),
+  Prueba = c("Ljung-Box, 12 rezagos", "Shapiro-Wilk", "Shapiro-Wilk",
+             "Spearman entre |error| y nivel", "Spearman entre |error| y nivel"),
+  Estadistico = c(unname(lb_ing$statistic), unname(sw3$statistic), unname(sw6$statistic),
+                  unname(het3$estimate), unname(het6$estimate)),
+  Valor_p = c(lb_ing$p.value, sw3$p.value, sw6$p.value, het3$p.value, het6$p.value)
+)
+tabla_sup_n$Conclusion <- ifelse(tabla_sup_n$Valor_p > 0.05, "No se rechaza", "Se rechaza")
+tabla_sup_n$Valor_p <- valor_p(tabla_sup_n$Valor_p)
+```
+
+```{r}
+#| label: tbl-supuestos-ing
+#| tbl-cap: "Verificación de los supuestos del intervalo gaussiano del ingenuo estacional. Los errores del acumulado se calculan en el entrenamiento como $S_h(t) - S_h(t-12)$, sin los que tocan marzo a agosto de 2020."
+kable(tabla_sup_n, row.names = FALSE, digits = c(0, 0, 2, 0, 0),
+      col.names = c("Supuesto", "Prueba", "Estadístico", "Valor p", "Conclusión"))
+```
+
+El ingenuo estacional equivale a una caminata aleatoria estacional. Su intervalo gaussiano supone que los errores tienen media cero, que son normales y que su varianza es constante. Se estiman con los errores que el ingenuo habría cometido sobre el acumulado en el entrenamiento, `r nrow(e3)` a 3 meses y `r nrow(e6)` a 6, sin los que tocan marzo a agosto de 2020, porque la caída y el rebote de ese año inflarían la varianza. Estos errores se calculan sobre el acumulado y no se suman mes a mes, porque las diferencias estacionales de meses consecutivos están correlacionadas
+
+Los resultados de las pruebas muestran que no se cumplen todos los supuestos necesarios para justificar plenamente el intervalo gaussiano. En particular, se rechaza la normalidad de los errores acumulados y se encuentra evidencia de que su magnitud está relacionada con el nivel de ventas. Por esta razón, se presenta también un intervalo por bootstrap, que utiliza la distribución empírica de los errores y no exige que estos sigan una distribución normal.
+
+Sin embargo, el bootstrap implementado remuestrea errores centrados sin modelar explícitamente los cambios de varianza asociados al nivel de ventas. Por tanto, permite contrastar la aproximación normal con la distribución empírica, pero no resuelve por sí solo el problema de heterocedasticidad. Los dos intervalos deben interpretarse como aproximaciones de la incertidumbre del pronóstico.
+
+## Pronóstico del acumulado a 3 y a 6 meses
+
+```{r}
+set.seed(2026)
+res_ing <- do.call(rbind, lapply(c(3, 6), function(h) {
+  d <- errores_ing(h)
+  p <- pron_ing(h)
+  s <- sd(d$e)
+  eb <- sample(d$e - mean(d$e), M_pron, replace = TRUE)   # residuos centrados
+  data.frame(h = h, n_err = nrow(d), Real = sum(real_n[1:h]), Pron = p,
+             g80_i = p + qnorm(0.10) * s,  g80_s = p + qnorm(0.90) * s,
+             g95_i = p + qnorm(0.025) * s, g95_s = p + qnorm(0.975) * s,
+             b95_i = unname(quantile(p + eb, 0.025)),
+             b95_s = unname(quantile(p + eb, 0.975)),
+             sesgo_pct = 100 * mean(d$e) / mean(d$nivel))
+}))
+res_ing$razon_ancho <- (res_ing$b95_s - res_ing$b95_i) / (res_ing$g95_s - res_ing$g95_i)
+```
+
+```{r}
+#| label: tbl-pron-ing
+#| tbl-cap: "Pronóstico del acumulado con el ingenuo estacional, en millones de pesos corrientes, con intervalos gaussianos al 80 y al 95 % y banda al 95 % por bootstrap de residuos. Real son las ventas observadas en los meses reservados."
+kable(res_ing[, c("h", "Real", "Pron", "g80_i", "g80_s", "g95_i", "g95_s", "b95_i",
+                  "b95_s", "razon_ancho")],
+      row.names = FALSE, digits = c(0, 0, 0, 0, 0, 0, 0, 0, 0, 2),
+      col.names = c("h", "Real", "Pronóstico", "Gauss 80 % inf.", "Gauss 80 % sup.",
+                    "Gauss 95 % inf.", "Gauss 95 % sup.", "Boot. 95 % inf.",
+                    "Boot. 95 % sup.", "Razón de anchos"))
+```
+
+```{r}
+#| label: fig-pron-ing
+#| fig-cap: "Pronóstico del acumulado con el ingenuo estacional (punto morado), intervalo gaussiano al 95 % (morado), banda al 95 % por bootstrap (gris) y ventas reales (punto hueco). Millones de pesos corrientes."
+#| fig-width: 8
+#| fig-height: 3.8
+datos_f <- res_ing
+datos_f$h_lab <- paste0("h = ", datos_f$h, " meses")
+ggplot(datos_f) +
+  geom_errorbar(aes(x = 0.9, ymin = g95_i, ymax = g95_s, color = "Gaussiano 95 %"), width = 0.08) +
+  geom_errorbar(aes(x = 1.1, ymin = b95_i, ymax = b95_s, color = "Bootstrap 95 %"), width = 0.08) +
+  geom_point(aes(x = 1, y = Pron), color = "purple", size = 2.5) +
+  geom_point(aes(x = 1, y = Real), shape = 1, size = 3) +
+  facet_wrap(~ h_lab, scales = "free_y") +
+  scale_x_continuous(limits = c(0.7, 1.3), breaks = NULL) +
+  scale_color_manual(values = c("Gaussiano 95 %" = "purple", "Bootstrap 95 %" = "grey40")) +
+  labs(x = NULL, y = "Ventas acumuladas (millones de pesos corrientes)", color = NULL) +
+  theme_minimal() + theme(legend.position = "bottom")
+```
+
+A 3 meses el ingenuo pronostica `r num(res_ing$Pron[1], 0)` millones de pesos, que es lo vendido de enero a marzo de 2023, con un intervalo gaussiano al 95 % de `r num(res_ing$g95_i[1], 0)` a `r num(res_ing$g95_s[1], 0)`. A 6 meses pronostica `r num(res_ing$Pron[2], 0)`, con un intervalo de `r num(res_ing$g95_i[2], 0)` a `r num(res_ing$g95_s[2], 0)` (@tbl-pron-ing). Lo que se vendió realmente fue `r num(res_ing$Real[1], 0)` y `r num(res_ing$Real[2], 0)`, que `r ifelse(all(res_ing$Real >= res_ing$g95_i & res_ing$Real <= res_ing$g95_s), "quedan dentro de los dos intervalos", "no quedan dentro de alguno de los dos intervalos")` (@fig-pron-ing). Es un solo origen: no prueba la cobertura, que se evalúa con 25 orígenes en la validación. Con la tarifa del 12 % de la operación directa, el ingreso esperado para el fondo de salud sería de unos `r num(0.12 * res_ing$Pron[1], 0)` millones de pesos en el trimestre y `r num(0.12 * res_ing$Pron[2], 0)` en el semestre.
+
+La comparación muestra que la amplitud de los intervalos por bootstrap no necesariamente es mayor que la de los gaussianos. La diferencia depende de la forma de la distribución empírica de los errores acumulados en cada horizonte. Mientras que el intervalo gaussiano utiliza la desviación estándar y supone una distribución normal, el bootstrap utiliza los cuantiles de los errores observados. Por esta razón, las bandas pueden presentar diferentes anchuras y grados de simetría. Dado que también existe evidencia de heterocedasticidad, ninguno de los dos procedimientos debe interpretarse como una representación completa de la incertidumbre.
+
+## Límites de este pronóstico
+
+El ingenuo estacional repite las ventas registradas en los mismos meses del año anterior, por lo que no incorpora directamente el crecimiento de las ventas ni los cambios en los precios. Los errores históricos muestran que el acumulado de un año a otro tiende a aumentar, por lo que el método puede subestimar las ventas futuras. Los intervalos se construyen alrededor del pronóstico puntual y no corrigen ese sesgo. Además, el procedimiento no incorpora explícitamente la incertidumbre asociada a posibles valores atípicos, como los cambios observados en las ventas de diciembre. Por estas razones, el pronóstico debe utilizarse como una referencia y no como una cifra exacta.
+
+## Contraste con el SARIMA
+
+```{r}
+#| eval: !expr exists("tabla_acum") && exists("res_ing")
+#| label: tbl-contraste
+#| tbl-cap: "Comparación de los pronósticos acumulados y del ancho de los intervalos al 95 % del ingenuo estacional y del SARIMA con sorteos, en millones de pesos corrientes."
+
+kable(
+  data.frame(
+    Horizonte = res_ing$h,
+    Real = res_ing$Real,
+    Ingenuo = res_ing$Pron,
+    Ancho_ingenuo = res_ing$g95_s - res_ing$g95_i,
+    SARIMA = tabla_acum$Pron,
+    Ancho_SARIMA = tabla_acum$g_s - tabla_acum$g_i
+  ),
+  row.names = FALSE,
+  digits = 0,
+  col.names = c(
+    "Horizonte",
+    "Valor real",
+    "Pronóstico ingenuo",
+    "Ancho intervalo ingenuo",
+    "Pronóstico SARIMA",
+    "Ancho intervalo SARIMA"
+  )
+)
+
+```
+
+El contraste permite observar las diferencias entre los pronósticos acumulados del ingenuo estacional y el SARIMA con sorteos. Aunque el SARIMA puede presentar valores pronosticados y anchos de intervalo diferentes, la prueba de Diebold y Mariano no encontró evidencia estadísticamente significativa de una mejora frente al ingenuo estacional, ni a 3 ni a 6 meses (valores p de 0,1156 y 0,1253, respectivamente). Por tanto, se conserva el ingenuo estacional como modelo principal para el pronóstico, mientras que el SARIMA se presenta como referencia complementaria.
