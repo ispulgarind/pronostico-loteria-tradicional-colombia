@@ -1806,3 +1806,215 @@ kable(
 ```
 
 El contraste permite observar las diferencias entre los pronósticos acumulados del ingenuo estacional y el SARIMA con sorteos. Aunque el SARIMA puede presentar valores pronosticados y anchos de intervalo diferentes, la prueba de Diebold y Mariano no encontró evidencia estadísticamente significativa de una mejora frente al ingenuo estacional, ni a 3 ni a 6 meses (valores p de 0,1156 y 0,1253, respectivamente). Por tanto, se conserva el ingenuo estacional como modelo principal para el pronóstico, mientras que el SARIMA se presenta como referencia complementaria.
+
+
+# Pronóstico con fecha de corte y horizonte configurables
+
+```{r}
+#| label: pronostico-configurable
+#| message: false
+#| warning: false
+
+# 1. Leer y preparar los datos
+base_pronostico <- read.csv("../datos/procesados/base_filtrada.csv")
+
+base_pronostico <- base_pronostico |>
+  mutate(fecha = as.Date(sprintf("%04d-%02d-01", anio, mes))) |>
+  arrange(fecha)
+
+# 2. Tomar los parámetros definidos en el YAML
+fecha_corte <- as.Date(params$fecha_corte)
+horizonte <- as.integer(params$horizonte)
+
+stopifnot(
+  !is.na(fecha_corte),
+  horizonte > 0,
+  fecha_corte %in% base_pronostico$fecha
+)
+
+# 3. Seleccionar los datos hasta la fecha de corte
+datos_corte <- base_pronostico |>
+  filter(fecha <= fecha_corte)
+
+fechas_entrenamiento <- datos_corte$fecha
+y_entrenamiento <- datos_corte$ventas_mill
+
+# Abril de 2020 se conserva como dato faltante para el SARIMA
+y_entrenamiento[fechas_entrenamiento == as.Date("2020-04-01")] <- NA
+
+# 4. Construir los regresores del entrenamiento
+meses_2020 <- as.Date(c(
+  "2020-03-01", "2020-05-01", "2020-06-01",
+  "2020-07-01", "2020-08-01"
+))
+
+sorteos_entrenamiento <- contar_sorteos(
+  year(fechas_entrenamiento),
+  month(fechas_entrenamiento)
+)
+
+X_entrenamiento <- as.matrix(
+  construir_regresores(
+    fechas_entrenamiento,
+    sorteos_entrenamiento,
+    meses_2020
+  )
+)
+
+# 5. Construir las fechas y regresores futuros
+fechas_futuras <- seq.Date(
+  from = fecha_corte,
+  by = "month",
+  length.out = horizonte + 1
+)[-1]
+
+sorteos_futuros <- contar_sorteos(
+  year(fechas_futuras),
+  month(fechas_futuras)
+)
+
+X_futuro <- as.matrix(
+  construir_regresores(
+    fechas_futuras,
+    sorteos_futuros,
+    meses_2020
+  )
+)
+
+# 6. Conservar los regresores que pueden estimarse con el entrenamiento
+columnas_utiles <- colSums(
+  abs(X_entrenamiento[!is.na(y_entrenamiento), , drop = FALSE])
+) > 0
+
+X_entrenamiento <- X_entrenamiento[, columnas_utiles, drop = FALSE]
+X_futuro <- X_futuro[, columnas_utiles, drop = FALSE]
+
+# 7. Transformar la serie y estimar el modelo M6
+w_entrenamiento <- ts(
+  BoxCox(y_entrenamiento, lambda = 0),
+  start = c(year(fechas_entrenamiento[1]),
+            month(fechas_entrenamiento[1])),
+  frequency = 12
+)
+
+modelo_pronostico <- Arima(
+  w_entrenamiento,
+  order = c(0, 1, 1),
+  seasonal = c(1, 1, 1),
+  xreg = X_entrenamiento,
+  method = "ML"
+)
+
+# 8. Generar el pronóstico
+pronostico_log <- forecast(
+  modelo_pronostico,
+  h = horizonte,
+  xreg = X_futuro,
+  level = c(80, 95)
+)
+
+# 9. Regresar a la escala original
+resultados_pronostico <- data.frame(
+  fecha = fechas_futuras,
+  pronostico = as.numeric(exp(pronostico_log$mean)),
+  li_80 = as.numeric(exp(pronostico_log$lower[, "80%"])),
+  ls_80 = as.numeric(exp(pronostico_log$upper[, "80%"])),
+  li_95 = as.numeric(exp(pronostico_log$lower[, "95%"])),
+  ls_95 = as.numeric(exp(pronostico_log$upper[, "95%"]))
+)
+
+# 10. Mostrar resultados
+knitr::kable(
+  resultados_pronostico,
+  digits = 2,
+  col.names = c(
+    "Fecha", "Pronóstico", "LI 80 %", "LS 80 %",
+    "LI 95 %", "LS 95 %"
+  ),
+  caption = "Pronóstico de ventas nacionales de lotería"
+)
+```
+
+```{r}
+#| label: grafico-pronostico-configurable
+#| fig-cap: "Pronóstico de ventas nacionales hasta el horizonte seleccionado."
+#| fig-width: 10
+#| fig-height: 5
+
+datos_grafico <- datos_corte |>
+  filter(!is.na(ventas_mill))
+
+ggplot() +
+  geom_line(
+    data = datos_grafico,
+    aes(x = fecha, y = ventas_mill),
+    color = "grey40"
+  ) +
+  geom_ribbon(
+    data = resultados_pronostico,
+    aes(x = fecha, ymin = li_95, ymax = ls_95),
+    fill = "plum",
+    alpha = 0.25
+  ) +
+  geom_ribbon(
+    data = resultados_pronostico,
+    aes(x = fecha, ymin = li_80, ymax = ls_80),
+    fill = "purple",
+    alpha = 0.25
+  ) +
+  geom_line(
+    data = resultados_pronostico,
+    aes(x = fecha, y = pronostico),
+    color = "purple",
+    linewidth = 1
+  ) +
+  geom_vline(
+  xintercept = fecha_corte,
+  linetype = "dashed"
+  ) +
+  labs(
+    title = "Pronóstico de ventas de lotería tradicional",
+    subtitle = paste(
+      "Fecha de corte:", format(fecha_corte, "%B de %Y"),
+      "| Horizonte:", horizonte, "meses"
+    ),
+    x = "Fecha",
+    y = "Ventas (millones de pesos)"
+  ) +
+  theme_minimal()
+```
+
+## Interpretación de los resultados
+
+```{r}
+# Mes con el pronóstico más alto
+indice_max <- which.max(resultados_pronostico$pronostico)
+
+mes_max <- resultados_pronostico$fecha[indice_max]
+valor_max <- resultados_pronostico$pronostico[indice_max]
+
+# Mes con el pronóstico más bajo
+indice_min <- which.min(resultados_pronostico$pronostico)
+
+mes_min <- resultados_pronostico$fecha[indice_min]
+valor_min <- resultados_pronostico$pronostico[indice_min]
+
+# Función para mostrar los meses en español
+meses <- c(
+  "enero", "febrero", "marzo", "abril", "mayo", "junio",
+  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+)
+
+nombre_mes <- function(fecha) {
+  paste(
+    meses[as.integer(format(fecha, "%m"))],
+    format(fecha, "%Y")
+  )
+}
+```
+
+A partir de la información disponible hasta **`r nombre_mes(fecha_corte)`**, el modelo genera pronósticos para los siguientes **`r horizonte` meses**, comprendidos entre **`r nombre_mes(min(resultados_pronostico$fecha))`** y **`r nombre_mes(max(resultados_pronostico$fecha))`**.
+
+Al analizar los resultados, se identifica que el mayor pronóstico corresponde a **`r nombre_mes(mes_max)`**, con un valor aproximado de **`r format(round(valor_max, 2), big.mark = ".", decimal.mark = ",")` millones de pesos**. Por su parte, el menor pronóstico se presenta en **`r nombre_mes(mes_min)`**, con aproximadamente **`r format(round(valor_min, 2), big.mark = ".", decimal.mark = ",")` millones de pesos**.
+
+En cuanto a los intervalos de predicción, estos permiten reconocer la incertidumbre asociada a las estimaciones. Su amplitud refleja la variabilidad que puede presentarse en los valores futuros, por lo que los pronósticos deben interpretarse como estimaciones y no como valores exactos de las ventas.
