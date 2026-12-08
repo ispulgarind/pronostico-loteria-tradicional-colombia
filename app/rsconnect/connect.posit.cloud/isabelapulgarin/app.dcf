@@ -1,0 +1,11 @@
+name: app
+title:
+username: isabelapulgarin
+account: isabelapulgarin
+server: connect.posit.cloud
+hostUrl: https://api.connect.posit.cloud/v1
+appId: 01a25469-e516-2820-b027-14b112851192
+appGuid:
+bundleId:
+url: https://connect.posit.cloud/isabelapulgarin/content/01a25469-e516-2820-b027-14b112851192
+version: 1
