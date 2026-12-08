@@ -1328,6 +1328,7 @@ Se repite la validación completa (mismos 25 orígenes salvo donde se indica) ba
 | `lambda_m05` | $\lambda = -0{,}5$ en el SARIMA |
 | `seas_det` | SARIMA(0,1,1)(1,0,1)$_{12}$ con 11 indicadores mensuales: sin diferencia estacional ($D=0$), estacionalidad determinística |
 
+
 ```{r}
 # Cargar la base de IPC DANE
 ipc_ancho <- read_excel("../datos/crudos/anex-IPC-Indices-oct2026.xlsx")
@@ -1364,9 +1365,12 @@ escenarios <- list(
   sin_2020     = list(excluir = seq(as.Date("2020-03-01"), as.Date("2020-08-01"), by = "month")),
   sin_jul_2025 = list(excluir = as.Date("2025-07-01"), excluir_sarima = "interpolar"),
   hasta_abr_26 = list(N = 172),
-  lambda_m05   = list(lambda = -0.5)
+  lambda_m05   = list(lambda = -0.5),
   # Sin diferencia estacional (D = 0) y con indicadores mensuales; (P, Q) = (1, 1) como en M6
  # seas_det     = list(estacional = c(1, 0, 1), dummies_mensuales = TRUE)
+  lambda_m05   = list(lambda = -0.5),
+  # Sin diferencia estacional (D = 0) y con indicadores mensuales; (P, Q) = (1, 1) como en M6
+  seas_det     = list(estacional = c(1, 0, 1), dummies_mensuales = TRUE)
 )
 
 # IPC (columnas: anio, mes, ipc), serie empalmada en base dic-2018 = 100.
@@ -1439,6 +1443,7 @@ n_cambia <- sum(rs$cambia)
 cat(sprintf("En %d de %d comparaciones (escenario, horizonte, referente) la decisión difiere de la del escenario base.",
             n_cambia, nrow(rs)))
 ```
+
 
 Se repitió la validación bajo seis configuraciones alternativas al escenario base (Tabla \ref{tab:sensibilidad}): ventana deslizante de 96 meses, marzo a agosto de 2020 tratados como ausentes, julio de 2025 reemplazado por un valor interpolado, serie terminada en abril de 2026, serie deflactada con el IPC a pesos de diciembre de 2023 y, como análisis adicional, $\lambda=-0{,}5$. Como el escalador del MASE cambia entre configuraciones, la comparación se hace con la razón de MASE entre el SARIMA y cada referente y con la prueba de Diebold y Mariano. Al excluir julio de 2025 se retiran de la evaluación los acumulados que lo contienen, por lo que se usan 22 orígenes a 3 meses y 19 a 6 meses.
 
@@ -1837,6 +1842,16 @@ La comparación muestra que la amplitud de los intervalos por bootstrap no neces
 El ingenuo estacional repite las ventas registradas en los mismos meses del año anterior, por lo que no incorpora directamente el crecimiento de las ventas ni los cambios en los precios. Los errores históricos muestran que el acumulado de un año a otro tiende a aumentar, por lo que el método puede subestimar las ventas futuras. Los intervalos se construyen alrededor del pronóstico puntual y no corrigen ese sesgo. Además, el procedimiento no incorpora explícitamente la incertidumbre asociada a posibles valores atípicos, como los cambios observados en las ventas de diciembre. Por estas razones, el pronóstico debe utilizarse como una referencia y no como una cifra exacta.
 
 ## Contraste con el SARIMA
+
+```{r}
+tabla_acum <- val$res |>
+  filter(modelo == "sarima", origen == div$t1) |>
+  arrange(h) |>
+  transmute(h, Real = real, Pron = pron, g_i = l95, g_s = u95)
+
+stopifnot(identical(tabla_acum$h, res_ing$h),
+          isTRUE(all.equal(tabla_acum$Real, res_ing$Real)))
+```
 
 ```{r}
 #| eval: !expr exists("tabla_acum") && exists("res_ing")
