@@ -1092,13 +1092,13 @@ colnames(X_full)
 
 # Protocolo de la validación
 
--   **Especificación.** La del modelo final de la sección anterior, SARIMA(0,1,1)(1,1,1)$_{12}$ con sorteos y pulsos, elegida con los 144 meses de entrenamiento (hasta diciembre de 2023). Como el primer origen es diciembre de 2023, esa elección no usa ningún dato de los meses que se pronostican. Los órdenes quedan fijos y los parámetros se **reestiman en cada origen**.
--   **Transformación.** $\lambda = 0$ (logaritmo), fijado con el entrenamiento. No se reestima en los orígenes.
--   **Orígenes.** $R = 25$, de diciembre de 2023 (`T = 144`) a diciembre de 2025 (`T = 168`). Último mes pronosticado: junio de 2026.
--   **Acumulado.** $h = 3$ y $h = 6$. El pronóstico es la media de 5000 acumulados simulados y el intervalo, sus cuantiles. Con innovaciones normales y parámetros tomados como verdaderos, la simulación usa los pesos $\psi$ de la Proposición 3 (se verifica en cada origen contra `predict()`).
--   **Referentes.** Ingenuo estacional del acumulado, y ETS elegido por AICc sobre la serie + 1 millón de pesos.
--   **MASE.** Escalador del ingenuo estacional del acumulado, calculado con el entrenamiento de cada origen.
--   **Decisión.** El SARIMA mejora a un referente en un horizonte si su MASE es menor y la prueba de Diebold y Mariano unilateral, corregida por horizonte, rechaza al 5 %.
+- **Especificación.** La del modelo final de la sección anterior, SARIMA(0,1,1)(1,1,1)$_{12}$ con sorteos y pulsos, elegida con los 144 meses de entrenamiento (hasta diciembre de 2023). Como el primer origen es diciembre de 2023, esa elección no usa ningún dato de los meses que se pronostican. Los órdenes quedan fijos y los parámetros se **reestiman en cada origen**.
+- **Transformación.** $\lambda = 0$ (logaritmo), fijado con el entrenamiento. No se reestima en los orígenes.
+- **Orígenes.** $R = 25$, de diciembre de 2023 (`T = 144`) a diciembre de 2025 (`T = 168`). Último mes pronosticado: junio de 2026.
+- **Acumulado.** $h = 3$ y $h = 6$. El pronóstico es la media de 5000 acumulados simulados y el intervalo, sus cuantiles. Con innovaciones normales y parámetros tomados como verdaderos, la simulación usa los pesos $\psi$ de la Proposición 3 (se verifica en cada origen contra `predict()`).
+- **Referentes.** Ingenuo estacional del acumulado, y ETS elegido por AICc sobre la serie + 1 millón de pesos.
+- **MASE.** Escalador del ingenuo estacional del acumulado, calculado con el entrenamiento de cada origen.
+- **Decisión.** El SARIMA mejora a un referente en un horizonte si su MASE es menor y la prueba de Diebold y Mariano unilateral, corregida por horizonte, rechaza al 5 %.
 
 ```{r}
 #| label: base
@@ -1386,3 +1386,158 @@ La comparación con el ETS es menos estable: la decisión difiere de la del esce
 
 En conjunto, la conclusión de que el SARIMA con sorteos no mejora de forma significativa al ingenuo estacional es robusta a la longitud de la ventana, a la exclusión de 2020, a la exclusión de julio de 2025, a terminar la serie en abril de 2026 y a la deflactación, mientras que su ventaja sobre el ETS depende de la configuración.
 :::
+
+# Paso exploratorio
+
+## Iteración 4: $D = 0$, $d = 1$ con variables mensuales
+
+La media móvil estacional de M6 llega a valores cercanos a $-1$, y en la validación de origen móvil toma valores entre $-1{,}000$ y $-0{,}826$ (mediana $-0{,}941$). Eso indica que la diferencia estacional puede estar sobrediferenciando. Esta iteración prueba la alternativa: se quita la diferencia estacional ($D = 0$), se mantiene la ordinaria ($d = 1$) y la estacionalidad se modela como determinística, con 11 variables indicadoras de mes (enero es el mes base). Se parte de los mismos regresores $X$ de las demás iteraciones.
+
+### Matriz de regresores con variables mensuales
+
+```{r}
+mes_ent <- month(fecha_ent)
+D_mes <- sapply(2:12, function(m) as.numeric(mes_ent == m))
+colnames(D_mes) <- paste0("mes", sprintf("%02d", 2:12))
+
+X4 <- cbind(as.matrix(X), D_mes)
+```
+
+La matriz $X_4$ es $X$ más las indicadoras de febrero a diciembre. Con $d = 1$ el modelo diferencia también estas variables, de modo que cada coeficiente mide cuánto se aparta ese mes de enero en el crecimiento mensual. Se usan 11 y no 12 indicadoras porque las 12 sumarían 1 y serían colineales con la constante.
+
+### Errores de la regresión
+
+```{r}
+errores_4 <- errores_regresion(w_obs, X4, D = 0, d = 1)
+serie_e4 <- data.frame(t = seq_along(errores_4), fecha = fecha_ent[-1],
+                       y = errores_4)
+attr(serie_e4, "unidad") <- "log, D = 0, d = 1"
+attr(serie_e4, "fuente") <- "Coljuegos"
+cor_e4 <- graficar_correlaciones(errores_4, m = 36)
+fuera_e4 <- which(abs(cor_e4$acf) > cor_e4$banda)
+```
+
+```{r}
+#| label: fig-iter4
+#| fig-cap: "Logaritmo de la serie con diferencia ordinaria, descontado el efecto de los sorteos, de los pulsos y de las variables mensuales, con su ACF y PACF."
+#| fig-width: 10
+#| fig-height: 5
+panel_diagnostico(graficar_serie(serie_e4, "Errores de la regresión con D = 0, d = 1"),
+                  cor_e4)
+```
+
+Con las variables mensuales dentro de la regresión, los errores todavía conservan dependencia estacional (@fig-iter4). La ACF en el rezago 12 vale `r num(cor_e4$acf[12])`, muy por encima de la banda de $\pm$ `r num(cor_e4$banda, 3)`, y en los rezagos 11 y 13 vale `r num(cor_e4$acf[11])` y `r num(cor_e4$acf[13])`. En el rezago 24 vale `r num(cor_e4$acf[24])`. Que el pico se corte en el 12 sugiere una media móvil estacional y no un autorregresivo estacional, y como el pico es positivo se espera un coeficiente $\Theta_1$ positivo. En el rezago 1 la ACF vale `r num(cor_e4$acf[1])` y la PACF decae en los rezagos 1 a 3 (`r num(cor_e4$pacf[1])`, `r num(cor_e4$pacf[2])` y `r num(cor_e4$pacf[3])`), lo que corresponde a una MA regular. Quedan fuera de la banda de la ACF los rezagos `r paste(fuera_e4, collapse = ", ")`.
+
+### Modelos candidatos de la iteración 4
+
+Todos tienen el número de sorteos, los pulsos de 2020 y las indicadoras mensuales como regresores, y llevan constante (drift). **M1**, SARIMA(0,1,1)(0,0,1)$_{12}$, es la lectura directa de las gráficas: MA(1) regular por el corte de la ACF en el rezago 1 y media móvil estacional por el pico en el 12. **M2**, SARIMA(0,1,1)(1,0,0)$_{12}$, usa un autorregresivo estacional en su lugar, para ver cuál de los dos describe mejor ese pico. **M3**, SARIMA(0,1,1)(1,0,1)$_{12}$, incluye los dos. **M4**, SARIMA(0,1,2)(0,0,1)$_{12}$, añade un segundo rezago de media móvil por el pico de la PACF en el rezago 2. **M5**, SARIMA(0,1,1)(0,0,0)$_{12}$, no tiene parte estacional y sirve de referente para comprobar que el término estacional hace falta.
+
+### Estimación de la iteración 4
+
+```{r}
+especificaciones_4 <- list(
+  M1 = list(c(0, 1, 1), c(0, 0, 1)),
+  M2 = list(c(0, 1, 1), c(1, 0, 0)),
+  M3 = list(c(0, 1, 1), c(1, 0, 1)),
+  M4 = list(c(0, 1, 2), c(0, 0, 1)),
+  M5 = list(c(0, 1, 1), c(0, 0, 0))
+)
+
+fits_4 <- lapply(especificaciones_4, function(s)
+  Arima(w_obs, order = s[[1]], seasonal = s[[2]], xreg = X4,
+        include.drift = TRUE, method = "ML"))
+
+tabla_4 <- resumen_modelos(fits_4, 4)
+tabla_4$Raiz_MA <- sapply(fits_4, function(f) {
+  r <- raices_inversas(f)
+  r <- r[r$Polinomio %in% c("MA", "SMA"), "Modulo"]
+  if (length(r) == 0) NA else max(r)
+})
+tabla_4 <- tabla_4[order(tabla_4$AICc), ]
+tabla_4$Delta <- tabla_4$AICc - min(tabla_4$AICc)
+mejor_4 <- tabla_4$Modelo[1]
+fit_m4 <- fits_4[[mejor_4]]
+```
+
+```{r}
+#| label: tbl-iter4
+#| tbl-cap: "Candidatos de la iteración 4 ($d = 1$, $D = 0$, con drift, sorteos, pulsos y variables mensuales). Δ es la diferencia de AICc frente al mejor. Raíz MA es el mayor módulo de las raíces inversas de los polinomios de media móvil."
+kable(tabla_4[, c("Modelo", "Especificacion", "K", "AICc", "Delta", "BIC", "Signif",
+                  "LB12", "LB24", "Raiz_MA")],
+      row.names = FALSE, digits = c(0, 0, 0, 1, 1, 1, 0, 3, 3, 3),
+      col.names = c("Modelo", "Especificación", "K", "AICc", "Δ", "BIC",
+                    "Coef. signif.", "LB(12) p", "LB(24) p", "Raíz MA"))
+```
+
+```{r}
+coef_i4 <- tabla_coeficientes(fit_m4)
+raices_m4 <- raices_inversas(fit_m4)
+b4 <- coef(fit_m4)
+V4 <- vcov(fit_m4)
+idx_mes <- grep("^mes", names(b4))
+wald_mes <- as.numeric(t(b4[idx_mes]) %*% solve(V4[idx_mes, idx_mes]) %*% b4[idx_mes])
+p_wald_mes <- pchisq(wald_mes, df = length(idx_mes), lower.tail = FALSE)
+```
+
+El menor AICc es el de `r mejor_4`, `r tabla_4$Especificacion[1]` (@tbl-iter4). Otros tres candidatos quedan a menos de 2 unidades: `r paste(tabla_4$Modelo[tabla_4$Delta < 2 & tabla_4$Modelo != mejor_4], collapse = ", ")`. Por AICc no se distinguen del mejor, así que se decide con otros criterios. M3 y M4 agregan un parámetro que no es significativo, por lo que se descartan. M1 y M2 tienen el mismo número de parámetros ($K =$ `r tabla_4$K[tabla_4$Modelo == "M1"]`); se elige M2 por tener el AICc más bajo y los valores $p$ de Ljung-Box más altos. M5, sin parte estacional, queda a `r num(tabla_4$Delta[tabla_4$Modelo == "M5"], 1)` unidades y sus residuos no pasan Ljung-Box, lo que confirma que el término estacional hace falta. El mayor módulo de las raíces de la media móvil del modelo elegido es `r num(max(raices_m4$Modulo[raices_m4$Polinomio %in% c("MA", "SMA")]), 3)`, lejos de 1, así que sin la diferencia estacional el modelo ya no está al límite de la invertibilidad. La prueba de Wald conjunta de las 11 indicadoras mensuales da $\chi^2_{11} =$ `r num(wald_mes, 1)` (valor $p$ `r valor_p(p_wald_mes)`), de modo que `r ifelse(p_wald_mes < 0.05, "la estacionalidad determinística es significativa", "no hay evidencia de estacionalidad determinística")`. Los AICc de esta iteración no se comparan con los de las anteriores, porque las series diferenciadas son distintas y $K$ difiere mucho. La comparación con M6 se hace con el diagnóstico y, más adelante, con el error fuera de muestra.
+
+```{r}
+#| label: tbl-m4
+#| tbl-cap: "Coeficientes del mejor candidato de la iteración 4, con sorteos, pulsos y variables mensuales."
+kable(tabla_coef(fit_m4), digits = 4, row.names = FALSE,
+      col.names = c("Término", "Estimación", "EE", "z", "Valor p", "Lím. inf. 95 %",
+                    "Lím. sup. 95 %"))
+```
+
+## Diagnóstico del mejor modelo de la iteración 4
+
+```{r}
+lb_m4 <- prueba_ljung_box(fit_m4)
+e_m4 <- na.omit(residuos_modelo(fit_m4))
+jb_m4 <- tseries::jarque.bera.test(e_m4)
+sw_m4 <- shapiro.test(e_m4)
+
+z_m4 <- residuos_modelo(fit_m4) / sqrt(fit_m4$sigma2)
+atipicos_m4 <- data.frame(Mes = fecha_ent, z = z_m4) |>
+  filter(!is.na(z), abs(z) > 2.5)
+```
+
+```{r}
+#| label: fig-residuos-m4
+#| fig-cap: "Residuos estandarizados del mejor modelo de la iteración 4, su ACF y su gráfico cuantil-cuantil."
+#| fig-width: 10
+#| fig-height: 7
+datos_res4 <- data.frame(fecha = fecha_ent, z = z_m4)
+g_res4 <- ggplot(datos_res4, aes(fecha, z)) +
+  geom_hline(yintercept = c(-2.5, 0, 2.5), linetype = c("dashed", "solid", "dashed"),
+             color = "grey50") +
+  geom_line(color = "purple", na.rm = TRUE) +
+  geom_point(color = "purple", size = 0.8, na.rm = TRUE) +
+  labs(x = "Fecha", y = "Residuo estandarizado") +
+  theme_minimal()
+cor_res4 <- graficar_correlaciones(z_m4, m = 36)
+g_qq4 <- ggplot(data.frame(z = as.numeric(na.omit(z_m4))), aes(sample = z)) +
+  stat_qq(color = "purple") +
+  stat_qq_line(color = "grey40") +
+  labs(x = "Cuantil teórico", y = "Cuantil muestral") +
+  theme_minimal()
+g_res4 / (cor_res4$grafico[[1]] | g_qq4)
+```
+
+```{r}
+#| label: tbl-lb-m4
+#| tbl-cap: "Pruebas sobre los residuos del mejor modelo de la iteración 4."
+tabla_diag4 <- rbind(
+  data.frame(Prueba = paste0("Ljung-Box, ", lb_m4$Rezagos, " rezagos"),
+             Estadistico = lb_m4$Estadistico, gl = lb_m4$gl, Valor_p = lb_m4$Valor_p),
+  data.frame(Prueba = "Jarque-Bera", Estadistico = unname(jb_m4$statistic), gl = 2,
+             Valor_p = jb_m4$p.value),
+  data.frame(Prueba = "Shapiro-Wilk", Estadistico = unname(sw_m4$statistic), gl = NA,
+             Valor_p = sw_m4$p.value)
+)
+kable(tabla_diag4, digits = 3, row.names = FALSE,
+      col.names = c("Prueba", "Estadístico", "gl", "Valor p"))
+```
+
+La prueba de Ljung-Box (@tbl-lb-m4) tiene valores p de `r num(lb_m4$Valor_p[1], 3)`, `r num(lb_m4$Valor_p[2], 3)` y `r num(lb_m4$Valor_p[3], 3)` en 12, 24 y 36 rezagos, de modo que `r ifelse(all(lb_m4$Valor_p > 0.05), "no rechaza la ausencia de autocorrelación en ninguno", "rechaza la ausencia de autocorrelación en al menos uno")`. Jarque-Bera (valor p de `r num(jb_m4$p.value, 3)`) y Shapiro-Wilk (`r num(sw_m4$p.value, 3)`) `r ifelse(min(jb_m4$p.value, sw_m4$p.value) > 0.05, "no rechazan la normalidad", "rechazan la normalidad")`. Hay `r nrow(atipicos_m4)` residuos con valor absoluto mayor que 2,5 desviaciones estándar (@fig-residuos-m4)`r if (nrow(atipicos_m4) > 0) paste0(": ", paste0(sapply(atipicos_m4$Mes, mes_texto), " (", num(atipicos_m4$z), ")", collapse = ", "))`. La varianza de los errores es $\hat\sigma^2 =$ `r num(fit_m4$sigma2, 5)`, frente a `r num(fit_m6$sigma2, 5)` en M6.
+
