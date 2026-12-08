@@ -1541,3 +1541,111 @@ kable(tabla_diag4, digits = 3, row.names = FALSE,
 
 La prueba de Ljung-Box (@tbl-lb-m4) tiene valores p de `r num(lb_m4$Valor_p[1], 3)`, `r num(lb_m4$Valor_p[2], 3)` y `r num(lb_m4$Valor_p[3], 3)` en 12, 24 y 36 rezagos, de modo que `r ifelse(all(lb_m4$Valor_p > 0.05), "no rechaza la ausencia de autocorrelación en ninguno", "rechaza la ausencia de autocorrelación en al menos uno")`. Jarque-Bera (valor p de `r num(jb_m4$p.value, 3)`) y Shapiro-Wilk (`r num(sw_m4$p.value, 3)`) `r ifelse(min(jb_m4$p.value, sw_m4$p.value) > 0.05, "no rechazan la normalidad", "rechazan la normalidad")`. Hay `r nrow(atipicos_m4)` residuos con valor absoluto mayor que 2,5 desviaciones estándar (@fig-residuos-m4)`r if (nrow(atipicos_m4) > 0) paste0(": ", paste0(sapply(atipicos_m4$Mes, mes_texto), " (", num(atipicos_m4$z), ")", collapse = ", "))`. La varianza de los errores es $\hat\sigma^2 =$ `r num(fit_m4$sigma2, 5)`, frente a `r num(fit_m6$sigma2, 5)` en M6.
 
+
+# Efecto asociado a la interrupción de los sorteos en 2020
+
+El efecto de la suspensión de sorteos se estima de dos maneras. La primera usa los pulsos de M6: cada coeficiente mide cuánto se apartó el mes de lo que el modelo esperaba. La segunda ajusta M6 solo con los datos hasta febrero de 2020 y pronostica marzo a agosto como si la suspensión no hubiera ocurrido. Con ese pronóstico se mide también abril, que los pulsos no cubren, y se calcula la pérdida total.
+
+## Efecto de los pulsos
+
+```{r}
+tc_p <- coef_m6[grepl("^pulso", coef_m6$Termino), ]
+i_pulso <- match(meses_2020, fecha_ent)
+w_p <- as.numeric(w_obs)[i_pulso]
+y_p <- y_obs[i_pulso]
+
+# Valor esperado sin la interrupción: se quita el pulso en la escala transformada
+y_esp   <- InvBoxCox(w_p - tc_p$Estimacion, lambda_nacional)
+y_esp_i <- InvBoxCox(w_p - tc_p$Ls, lambda_nacional)   # límite con menor pérdida
+y_esp_s <- InvBoxCox(w_p - tc_p$Li, lambda_nacional)   # límite con mayor pérdida
+
+tabla_pulsos <- data.frame(
+  Mes      = sapply(meses_2020, mes_texto),
+  Razon    = 100 * razon$Razon[month(meses_2020)],
+  Esperado = y_esp,
+  Efecto   = 100 * (y_p / y_esp - 1),
+  Efecto_i = 100 * (y_p / y_esp_s - 1),
+  Efecto_s = 100 * (y_p / y_esp_i - 1),
+  Valor_p  = valor_p(tc_p$Valor_p)
+)
+perdida_pulsos <- sum(y_esp - y_p)
+```
+
+```{r}
+#| label: tbl-pulsos
+#| tbl-cap: "Efecto de los pulsos de 2020 en M6. Razón es la venta del mes como porcentaje de la del mismo mes de 2019. Esperado son las ventas sin la interrupción, en millones de pesos corrientes. Efecto es la variación de las ventas frente a lo esperado, con su intervalo al 95 %."
+kable(tabla_pulsos, row.names = FALSE, digits = c(0, 0, 0, 1, 1, 1, 0),
+      col.names = c("Mes", "Razón (%)", "Esperado", "Efecto (%)", "Lím. inf. 95 %",
+                    "Lím. sup. 95 %", "Valor p"))
+```
+
+Los pulsos estiman caídas de `r num(-tabla_pulsos$Efecto[1], 0)` % en marzo, `r num(-tabla_pulsos$Efecto[2], 0)` % en mayo, `r num(-tabla_pulsos$Efecto[3], 0)` % en junio, `r num(-tabla_pulsos$Efecto[4], 0)` % en julio y `r num(-tabla_pulsos$Efecto[5], 0)` % en agosto frente a lo que el modelo esperaba (@tbl-pulsos). Los cinco son significativos. Mayo es el mes más golpeado y desde entonces la caída se reduce mes a mes. La razón frente a 2019 no coincide con el efecto porque mezcla la interrupción con el crecimiento normal de las ventas: el efecto compara con lo que se esperaba para ese mes, y la razón compara con el año anterior.
+
+## Contrafactual sin interrupción
+
+```{r}
+i_int <- which(fecha_ent >= as.Date("2020-03-01") & fecha_ent <= as.Date("2020-08-01"))
+i_pre <- which(fecha_ent == as.Date("2020-02-01"))
+
+w_pre <- window(w_obs, end = c(2020, 2))
+fit_pre <- Arima(w_pre, order = c(0, 1, 1), seasonal = c(1, 1, 1),
+                 xreg = as.matrix(X[seq_len(i_pre), "sorteos", drop = FALSE]),
+                 method = "ML")
+pron_pre <- forecast(fit_pre, h = length(i_int), level = 95,
+                     xreg = as.matrix(X[i_int, "sorteos", drop = FALSE]))
+
+y_real <- ifelse(is.na(y_obs[i_int]), 0, y_obs[i_int])
+cf <- data.frame(
+  fecha = fecha_ent[i_int],
+  real  = y_real,
+  esp   = InvBoxCox(as.numeric(pron_pre$mean), lambda_nacional),
+  esp_i = InvBoxCox(as.numeric(pron_pre$lower), lambda_nacional),
+  esp_s = InvBoxCox(as.numeric(pron_pre$upper), lambda_nacional)
+)
+cf$perdida <- cf$esp - cf$real
+cf$efecto  <- 100 * (cf$real / cf$esp - 1)
+
+perdida_total <- sum(cf$perdida)
+pct_total <- 100 * perdida_total / sum(cf$esp)
+```
+
+```{r}
+#| label: tbl-contrafactual
+#| tbl-cap: "Ventas observadas y ventas esperadas sin la interrupción, estimadas con M6 ajustado hasta febrero de 2020, en millones de pesos corrientes. El intervalo del esperado es al 95 %. En abril no hubo sorteos y las ventas son cero."
+kable(data.frame(Mes = sapply(cf$fecha, mes_texto), Real = cf$real, Esperado = cf$esp,
+                 Li = cf$esp_i, Ls = cf$esp_s, Perdida = cf$perdida, Efecto = cf$efecto),
+      row.names = FALSE, digits = c(0, 0, 0, 0, 0, 0, 1),
+      col.names = c("Mes", "Real", "Esperado", "Lím. inf. 95 %", "Lím. sup. 95 %",
+                    "Pérdida", "Efecto (%)"))
+```
+
+```{r}
+#| label: fig-contrafactual
+#| fig-cap: "Ventas observadas y ventas esperadas sin la interrupción de 2020 (línea discontinua), con su intervalo al 95 %. Millones de pesos corrientes."
+#| fig-width: 9
+#| fig-height: 4
+v_graf <- fecha_ent >= as.Date("2019-01-01") & fecha_ent <= as.Date("2021-03-01")
+datos_v <- data.frame(fecha = fecha_ent[v_graf],
+                      y = ifelse(is.na(y_obs[v_graf]) | y_obs[v_graf] == 0, NA, y_obs[v_graf]))
+ggplot() +
+  geom_ribbon(data = cf, aes(fecha, ymin = esp_i, ymax = esp_s), fill = "purple", alpha = 0.15) +
+  geom_line(data = cf, aes(fecha, esp), color = "purple", linetype = "dashed") +
+  geom_line(data = datos_v, aes(fecha, y), color = "grey20", na.rm = TRUE) +
+  geom_point(data = datos_v, aes(fecha, y), color = "grey20", size = 1, na.rm = TRUE) +
+  labs(
+    title = "Ventas observadas y escenario contrafactual sin interrupción (2020)",
+    x = "Fecha",
+    y = "Ventas (millones de pesos corrientes)"
+  )+
+  theme_minimal()
+```
+
+Con los datos hasta febrero de 2020, el modelo esperaba ventas de `r num(sum(cf$esp), 0)` millones de pesos entre marzo y agosto y se vendieron `r num(sum(cf$real), 0)` (@tbl-contrafactual). La pérdida acumulada es de `r num(perdida_total, 0)` millones de pesos corrientes, cerca de `r num(pct_total, 0)` % de lo esperado. En la @fig-contrafactual se ve que las ventas observadas quedan por debajo de la banda esperada en los meses de la suspensión y vuelven a ella en `r mes_texto(cf$fecha[max(which(cf$real < cf$esp_i))] %m+% months(1))`. Abril es el mes más afectado porque no hubo sorteos.
+
+## Lectura del efecto
+
+Las dos estimaciones muestran una reducción importante de las ventas durante el periodo de interrupción y una recuperación gradual en los meses siguientes. El contrafactual permite identificar abril como el mes de mayor afectación, debido a que no se realizaron sorteos, y calcular la pérdida acumulada entre marzo y agosto. Por su parte, los pulsos muestran que mayo fue el mes con la mayor caída porcentual entre los meses incluidos en esta estimación.
+
+La pérdida acumulada estimada corresponde a ventas que no se realizaron frente al escenario esperado por el modelo. Esta cifra no equivale directamente a una pérdida de ingresos para los fondos de salud, ya que los derechos de explotación se calculan aplicando las tarifas correspondientes sobre la base establecida.
+
+Los resultados deben interpretarse con tres cautelas. Primero, la comparación se realiza frente a un escenario esperado y no frente a un grupo de control, por lo que no es posible atribuir toda la diferencia exclusivamente a la interrupción de los sorteos. Segundo, el contrafactual utiliza la especificación M6 estimada con los datos disponibles hasta febrero de 2020, sin volver a seleccionar el modelo. Tercero, los valores están expresados en pesos corrientes, por lo que también incorporan los cambios de precios del periodo.
