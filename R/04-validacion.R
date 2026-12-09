@@ -17,12 +17,42 @@ library(ggplot2)
 HORIZONTES <- c(3, 6)
 H_MAX      <- max(HORIZONTES)
 
-# 1. Simulación de trayectorias del SARIMA
+# 1. Piezas del SARIMA: pesos psi y simulación exacta de trayectorias
+
+polymul <- function(a, b) {
+  r <- numeric(length(a) + length(b) - 1)
+  for (i in seq_along(a)) {
+    pos <- i:(i + length(b) - 1)
+    r[pos] <- r[pos] + a[i] * b
+  }
+  r
+}
+
+# Pesos psi_0, ..., psi_{h-1} del proceso integrado (Proposición 2 y 3).
+# phi y theta de fit$model ya traen los polinomios estacionales expandidos;
+# Delta trae los coeficientes de la diferenciación: (1 - sum Delta_i B^i).
+psi_sarima <- function(fit, h) {
+  m  <- fit$model
+  ar <- c(1, -m$phi)
+  if (length(m$Delta) > 0) ar <- polymul(ar, c(1, -m$Delta))
+  psi <- if (h > 1) ARMAtoMA(ar = -ar[-1], ma = m$theta, lag.max = h - 1) else numeric(0)
+  c(1, psi)
+}
+
+# Matriz triangular inferior: fila i = error a i pasos en función de las
+# innovaciones eps_{T+1}, ..., eps_{T+h}.
+matriz_psi <- function(psi) {
+  h <- length(psi)
+  P <- matrix(0, h, h)
+  for (i in seq_len(h)) for (k in seq_len(i)) P[i, k] <- psi[i - k + 1]
+  P
+}
 
 # Trayectorias futuras del SARIMA en la escala original (matriz H_MAX x M).
-# Se usa simulate() del paquete forecast (Hyndman y Athanasopoulos, 2021, sec. 5.5):
-# innovaciones normales, o remuestreadas de los residuos si bootstrap = TRUE, y
-# parámetros estimados tomados como verdaderos.
+# Se simulan los errores como Psi %*% eps (innovaciones normales o remuestreadas
+# de los residuos centrados). Los parámetros se toman como verdaderos.
+# Se verifica que la desviación implícita coincida con el error estándar de
+# predict(); si no coincide, se cae a simulate() con una advertencia.
 sim_sarima <- function(P, idx, T, M, bootstrap = FALSE, ytr = NULL) {
   fut <- (T + 1):(T + H_MAX)
   f1  <- P$fechas[idx[1]]
@@ -48,13 +78,34 @@ sim_sarima <- function(P, idx, T, M, bootstrap = FALSE, ytr = NULL) {
       Arima(w, order = P$orden, seasonal = P$estacional, xreg = Xtr, method = "CSS-ML")
   )
   
-  sims <- vapply(seq_len(M), function(i)
-    as.numeric(simulate(fit, nsim = H_MAX, xreg = Xfut, future = TRUE,
-                        bootstrap = bootstrap)), numeric(H_MAX))
+  pr  <- predict(fit, n.ahead = H_MAX, newxreg = Xfut)
+  mu  <- as.numeric(pr$pred)
+  Psi <- matriz_psi(psi_sarima(fit, H_MAX))
+  se_propio <- sqrt(fit$sigma2) * sqrt(rowSums(Psi^2))
+  coincide  <- isTRUE(all.equal(se_propio, as.numeric(pr$se), tolerance = 1e-4))
+  
+  if (coincide) {
+    eps <- if (bootstrap) {
+      r <- as.numeric(residuals(fit))
+      r <- tail(r, -13)                      # sin los primeros d + D*m residuos
+      r <- r[!is.na(r)]
+      r <- r - mean(r)
+      matrix(sample(r, H_MAX * M, replace = TRUE), H_MAX, M)
+    } else {
+      matrix(rnorm(H_MAX * M, 0, sqrt(fit$sigma2)), H_MAX, M)
+    }
+    sims <- mu + Psi %*% eps
+  } else {
+    warning("psi_sarima no reproduce predict()$se en T = ", T,
+            ": se usa simulate() (más lento).")
+    sims <- vapply(seq_len(M), function(i)
+      as.numeric(simulate(fit, nsim = H_MAX, xreg = Xfut, future = TRUE,
+                          bootstrap = bootstrap)), numeric(H_MAX))
+  }
   
   cf <- coef(fit)
   list(paths = InvBoxCox(sims / P$escala, P$lambda),
-       par   = cf[intersect(names(cf), c("ma1", "sar1", "sma1", "sorteos"))])
+       par   = cf[intersect(names(cf), c("ma1", "sar1", "sma1", "sorteos", "tendencia"))])
 }
 
 # 2. Referentes
@@ -105,11 +156,15 @@ interp_tr <- function(y_tr, f1) {
 #             pares (origen, h) cuyo acumulado las contiene salen de la evaluación.
 # N         : truncar la serie en los primeros N meses.
 # deflactar : list(ipc = vector alineado con datos, base = valor del IPC base).
+# dummies_mensuales: agrega al SARIMA 11 indicadoras de mes (enero es la base),
+#             para la estacionalidad determinística (se usa con D = 0).
+# drift     : agrega una tendencia lineal t como regresor; con d = 1 equivale a la
+#             constante (drift) de Arima(include.drift = TRUE).
 preparar_escenario <- function(nombre, datos, X, W = NULL, excluir = NULL, N = NULL,
                                deflactar = NULL, lambda = 0,
                                orden = c(0, 1, 1), estacional = c(1, 1, 1), R = 25,
                                excluir_sarima = c("ausente", "pulso", "interpolar"),
-                               dummies_mensuales = FALSE) {
+                               dummies_mensuales = FALSE, drift = FALSE) {
   excluir_sarima <- match.arg(excluir_sarima)
   N      <- if (is.null(N)) nrow(datos) else N
   fechas <- datos$fecha[1:N]
@@ -132,21 +187,15 @@ preparar_escenario <- function(nombre, datos, X, W = NULL, excluir = NULL, N = N
     colnames(Xp) <- paste0("pulso_excl_", format(fechas[excl], "%Y_%m"))
     Xs <- cbind(Xs, Xp)
   }
+  if (dummies_mensuales) {
+    Dm <- vapply(2:12, function(m) as.numeric(month(fechas) == m), numeric(N))
+    colnames(Dm) <- paste0("mes", sprintf("%02d", 2:12))
+    Xs <- cbind(Xs, Dm)
+  }
+  if (drift) Xs <- cbind(Xs, tendencia = seq_len(N))
   # "interpolar": el mes excluido se rellena en cada origen con la interpolación
   #   estacional del entrenamiento (ver sim_sarima). No agrega regresores ni deja
   #   NA al final de la serie: el SARIMA conserva la estructura del escenario base.
-  #   (Se aplica en sim_sarima; aquí solo se activa con interp_sarima.)
-  
-  # Estacionalidad determinística: 11 indicadores mensuales (febrero a diciembre;
-  # enero es la categoría base, porque con d = 1 los 12 serían colineales). Se usan
-  # con estacional = c(P, 0, Q), es decir, sin diferencia estacional. Son conocidos
-  # a futuro (calendario) y solo afectan al SARIMA.
-  if (dummies_mensuales) {
-    mes_n <- month(fechas)
-    Xm <- sapply(2:12, function(m) as.numeric(mes_n == m))
-    colnames(Xm) <- sprintf("mes_%02d", 2:12)
-    Xs <- cbind(Xs, Xm)
-  }
   y_sar[fechas == as.Date("2020-04-01")] <- NA   # SARIMA (log)
   
   list(nombre = nombre, N = N, fechas = fechas, y_eval = y, y_ref = y_ref,
