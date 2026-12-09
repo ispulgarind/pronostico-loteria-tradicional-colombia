@@ -3,7 +3,10 @@ title: "Proyecto-final"
 author:
   - "Isabela Pulgarin Durango"
   - "Manuela Ramírez Restrepo"
-format: html
+lang: es
+format:
+  html:
+    toc: true
 editor: visual
 params:
   fecha_corte: "2026-06-01"
@@ -38,12 +41,12 @@ library(readr)
 library(stringr)
 library(tsibble)
 library(tibble)
-library(tsibble)
 library(fable)
 library(fabletools)
 library(feasts)
 library(knitr)
 library(readxl)
+library(tseries)
 
 options(OutDec = ",", knitr.kable.NA = "")
 
@@ -55,6 +58,15 @@ tabla_coef <- function(fit) {
   tc$Valor_p <- valor_p(tc$Valor_p)
   tc
 }
+nombres_loteria <- c(
+  "loteria de bogota" = "Bogotá", "loteria de boyaca" = "Boyacá",
+  "loteria de cundinamarca" = "Cundinamarca", "loteria de la cruz roja" = "Cruz Roja",
+  "loteria de manizales" = "Manizales", "loteria de medellin" = "Medellín",
+  "loteria de santander" = "Santander", "loteria del cauca" = "Cauca",
+  "loteria del huila" = "Huila", "loteria del meta" = "Meta",
+  "loteria del quindio" = "Quindío", "loteria del risaralda" = "Risaralda",
+  "loteria del tolima" = "Tolima", "loteria del valle" = "Valle"
+)
 mes_texto <- function(f) {
   meses <- c("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
              "agosto", "septiembre", "octubre", "noviembre", "diciembre")
@@ -93,12 +105,11 @@ datos$fecha <- as.Date(
 
 # Ordenar los datos
 datos <- datos[order(datos$loteria, datos$fecha), ]
-
-# Consultar las loterías
-unique(datos$loteria)
 ```
 
 ```{r}
+#| label: tbl-desc-loterias
+#| tbl-cap: "Ventas mensuales por lotería, 2012-2026, en millones de pesos corrientes."
 # Separar las loterías
 loterias <- unique(datos$loteria)
 
@@ -111,7 +122,7 @@ for (l in loterias) {
   x <- datos$ventas[datos$loteria == l]
 
   fila <- data.frame(
-    Loteria = l,
+    Loteria = nombres_loteria[[l]],
     Media = mean(x, na.rm = TRUE),
     Mediana = median(x, na.rm = TRUE),
     Desviacion = sd(x, na.rm = TRUE),
@@ -126,11 +137,13 @@ for (l in loterias) {
 }
 
 # Mostrar tabla
-rownames(tabla_descriptiva) <- NULL
-tabla_descriptiva
+kable(tabla_descriptiva, row.names = FALSE, digits = c(0, 0, 0, 0, 0, 0, 0, 0, 1),
+      format.args = list(big.mark = "."),
+      col.names = c("Lotería", "Media", "Mediana", "Desv. estándar", "Mínimo", "Q1", "Q3",
+                    "Máximo", "CV (%)"))
 ```
 
-La Tabla muestra que la lotería de Medellín registra los valores promedio y mediano más altos con más de diez mil y nueve mil quinientos millones respectivamente, seguida de cerca por la lotería de Boyacá, mientras que la lotería del Huila presenta las cifras más bajas con promedios cercanos a mil ciento treinta y ocho millones. La dispersión es mayor en Medellín y Boyacá al registrar las desviaciones estándar y máximos más elevados, mientras que las loterías del Meta y el Huila muestran la menor variabilidad con desviaciones inferiores a trescientos cincuenta millones.
+La @tbl-desc-loterias muestra que la lotería de Medellín registra los valores promedio y mediano más altos, con más de diez mil y nueve mil quinientos millones respectivamente, seguida de cerca por la lotería de Boyacá, mientras que la lotería del Huila presenta las cifras más bajas, con un promedio cercano a mil ciento cuarenta y cinco millones. La dispersión es mayor en Medellín y Boyacá al registrar las desviaciones estándar y máximos más elevados, mientras que las loterías del Meta y el Huila muestran la menor variabilidad con desviaciones inferiores a trescientos cincuenta millones.
 
 ```{r}
 # Calcular ventas nacionales por mes
@@ -155,6 +168,8 @@ datos$participacion <- (
 ```
 
 ```{r}
+#| label: tbl-participacion
+#| tbl-cap: "Participación mensual de cada lotería en las ventas nacionales (%)."
 # Participación promedio y variabilidad
 tabla_participacion <- aggregate(
   participacion ~ loteria,
@@ -171,14 +186,19 @@ tabla_participacion <- aggregate(
 
 # Organizar tabla
 tabla_participacion_final <- data.frame(
-  Loteria = tabla_participacion$loteria,
+  Loteria = unname(nombres_loteria[tabla_participacion$loteria]),
   tabla_participacion$participacion
 )
 
-tabla_participacion_final
+kable(tabla_participacion_final, row.names = FALSE, digits = c(0, 2, 2, 2, 2, 2, 1),
+      col.names = c("Lotería", "Media", "Mediana", "Desv. estándar", "Mínimo", "Máximo",
+                    "CV (%)"))
+
+tp <- tabla_participacion_final
+part_de <- function(lot) tp$Media[tp$Loteria == lot]
 ```
 
-La Tabla muestra que la lotería de Medellín registra los valores promedio y mediano más altos con más de diez mil y nueve mil quinientos millones respectivamente, seguida de cerca por la lotería de Boyacá, mientras que la lotería del Huila presenta las cifras más bajas con promedios cercanos a mil ciento treinta y ocho millones. La dispersión es mayor en Medellín y Boyacá al registrar las desviaciones estándar y máximos más elevados, mientras que las loterías del Meta y el Huila muestran la menor variabilidad con desviaciones inferiores a trescientos cincuenta millones.
+La @tbl-participacion resume el peso de cada lotería en las ventas nacionales mes a mes. Medellín (`r num(part_de("Medellín"), 1)` % en promedio) y Boyacá (`r num(part_de("Boyacá"), 1)` %) concentran más de un tercio de las ventas, seguidas por Bogotá (`r num(part_de("Bogotá"), 1)` %). Las participaciones cambian poco: el coeficiente de variación va de `r num(min(tp$CV), 1)` % en `r tp$Loteria[which.min(tp$CV)]` a `r num(max(tp$CV), 1)` % en `r tp$Loteria[which.max(tp$CV)]`. Esa estabilidad es la que permite repartir el pronóstico nacional entre loterías en la última sección del documento.
 
 ```{r}
 # Calcular la participación
@@ -192,22 +212,19 @@ participacion <- ventas_por_loteria_mes %>%
     Participacion = Ventas_totales / sum(Ventas_totales) * 100
   ) %>%
   arrange(desc(Participacion))
-
-# Mostrar resultados
-participacion
 ```
 
 ```{r}
-# Gráfico de barras
+#| label: fig-participacion
+#| fig-cap: "Participación de cada lotería en las ventas nacionales acumuladas de 2012 a 2026 (%)."
 ggplot(participacion,
-       aes(x = reorder(loteria, Participacion),
+       aes(x = reorder(nombres_loteria[loteria], Participacion),
            y = Participacion)) +
   geom_col(fill = "purple") +
   geom_text(aes(label = round(Participacion, 1)),
             hjust = -0.2, size = 3.5) +
   coord_flip() +
   labs(
-    title = "Participación de las loterías en las ventas nacionales",
     x = "Lotería",
     y = "Participación (%)"
   ) +
@@ -215,9 +232,11 @@ ggplot(participacion,
   expand_limits(y = max(participacion$Participacion) * 1.12)
 ```
 
-La Figura muestra la participación porcentual de cada lotería en las ventas nacionales totales durante el periodo de estudio. Se observa que las ventas se concentran principalmente en las primeras posiciones, lideradas por las loterías de Medellín y Boyacá, con participaciones del 20,8% y 17,3%, respectivamente. En conjunto, ambas representan aproximadamente el 38,1% de las ventas nacionales. En un nivel intermedio se encuentran las loterías de Bogotá, Cruz Roja y Valle, mientras que las demás presentan participaciones individuales inferiores al 6%. Esta distribución evidencia que el aporte de las loterías a las ventas nacionales es heterogéneo, con un mayor peso de algunos operadores frente a los demás.
+La @fig-participacion muestra la participación porcentual de cada lotería en las ventas nacionales totales durante el periodo de estudio. Se observa que las ventas se concentran principalmente en las primeras posiciones, lideradas por las loterías de Medellín y Boyacá, con participaciones del 20,8% y 17,3%, respectivamente. En conjunto, ambas representan aproximadamente el 38,1% de las ventas nacionales. En un nivel intermedio se encuentran Bogotá, Cruz Roja, Valle y Cundinamarca, con participaciones entre el 7 % y el 11 %, mientras que las otras ocho loterías tienen participaciones individuales inferiores al 6 %. Esta distribución evidencia que el aporte de las loterías a las ventas nacionales es heterogéneo, con un mayor peso de algunos operadores frente a los demás.
 
 ```{r}
+#| label: tbl-desc-nacional
+#| tbl-cap: "Ventas mensuales nacionales, 2012-2026, en millones de pesos corrientes. Abril de 2020, sin sorteos, no entra en el cálculo."
 # Cargar la base nacional
 nacional <- read.csv("../datos/procesados/base_filtrada.csv")
 
@@ -237,14 +256,20 @@ tabla_descriptiva <- data.frame(
 )
 
 # Mostrar tabla
-tabla_descriptiva
+kable(tabla_descriptiva, digits = c(0, 0, 0, 0, 0, 0, 0, 1),
+      format.args = list(big.mark = "."),
+      col.names = c("Media", "Mediana", "Desv. estándar", "Mínimo", "Q1", "Q3", "Máximo",
+                    "CV (%)"))
+
+mes_min_nal <- with(nacional, as.Date(sprintf("%d-%02d-01", anio, mes))[which.min(ventas_mill)])
+mes_max_nal <- with(nacional, as.Date(sprintf("%d-%02d-01", anio, mes))[which.max(ventas_mill)])
 ```
 
-En la Tabla se observa que la serie nacional de ventas de la lotería tradicional presenta una media de 50.380,81 millones de pesos y una mediana de 45.694,17 millones de pesos. La media superior a la mediana sugiere una posible asimetría hacia la derecha, lo que indica que algunos meses registran ventas considerablemente superiores al valor central de la serie.
+En la @tbl-desc-nacional se observa que la serie nacional presenta una media de `r num(tabla_descriptiva$Media)` millones de pesos y una mediana de `r num(tabla_descriptiva$Mediana)` millones. Que la media supere a la mediana indica asimetría hacia la derecha: algunos meses, en particular los diciembres y los años más recientes, registran ventas muy por encima del valor central de la serie.
 
-La desviación estándar es de 16.621,26 millones de pesos, lo que evidencia una dispersión importante de las ventas alrededor de su media. Por su parte, los valores oscilan entre 0 y 105.644,8 millones de pesos, mostrando una amplitud considerable en el comportamiento de la serie.
+La desviación estándar es de `r num(tabla_descriptiva$Desviacion)` millones de pesos, con un coeficiente de variación de `r num(tabla_descriptiva$CV, 1)` %. Los valores van de `r num(tabla_descriptiva$Minimo)` millones en `r mes_texto(mes_min_nal)`, durante la suspensión de los sorteos, a `r num(tabla_descriptiva$Maximo)` millones en `r mes_texto(mes_max_nal)`. Abril de 2020 no tuvo sorteos y no entra en el cálculo.
 
-En cuanto a los cuartiles, el 25% de las observaciones presenta ventas inferiores o iguales a 37.154,47 millones de pesos, mientras que el 75% registra ventas inferiores o iguales a 64.602,97 millones de pesos. Esto permite observar que la mitad central de los datos se concentra entre estos dos valores.
+En cuanto a los cuartiles, el 25 % de los meses registra ventas de hasta `r num(tabla_descriptiva$Q1)` millones de pesos y el 75 %, de hasta `r num(tabla_descriptiva$Q3)` millones, de modo que la mitad central de la serie se concentra entre esos dos valores.
 
 ## Relación entre ventas y números de sorteos
 
@@ -252,7 +277,7 @@ En cuanto a los cuartiles, el 25% de las observaciones presenta ventas inferiore
 # Cargar las bases
 lot <- read_csv("../datos/procesados/ventas_por_loteria_mes.csv", show_col_types = FALSE)  # anio, mes, loteria, ventas
 nac <- read_csv("../datos/procesados/base_filtrada.csv", show_col_types = FALSE)           # anio, mes, total, ventas_mill
-nrow(nac)   # debe dar 174
+stopifnot(nrow(nac) == 174)
 ```
 
 ```{r}
@@ -276,8 +301,6 @@ dias_sorteo <- tribble(
 )
 stopifnot(!anyNA(dias_sorteo$dia))
 
-dias_sorteo |> count(dia)   # esperado: lunes 2, martes 2, miércoles 3, jueves 2, viernes 3, sábado 2
-
 n_dia <- function(anio, mes, dia) {
   f1 <- make_date(anio, mes, 1)
   f  <- seq(f1, by = "day", length.out = days_in_month(f1))
@@ -291,15 +314,14 @@ serie <- nac |>
   mutate(mes_ts = yearmonth(make_date(anio, mes, 1)),
          n_prom = n_sorteos / nrow(dias_sorteo)) |>   # sorteos por lotería, en promedio
   as_tsibble(index = mes_ts)
-
-summary(serie$n_sorteos)
 ```
 
 ## Muestra para la prueba
 
-```{r}
+Esta prueba es exploratoria y se hizo antes de fijar la división entre entrenamiento y validación: usa los 174 meses y deja por fuera de marzo a diciembre de 2020, un periodo más amplio que el de la intervención que se modela después. Su papel es decidir si vale la pena incluir la covariable. La estimación de los candidatos, hecha solo con el entrenamiento, la vuelve a evaluar (@tbl-m1 y @tbl-m6).
 
-lambda <- 0   # λ elegido con Guerrero
+```{r}
+lambda <- 0
 
 datos_t <- serie |>
   mutate(
@@ -315,12 +337,12 @@ datos_t <- serie |>
 ```
 
 ```{r}
-# Modelo sin la covariable y ordenes
+# Modelo sin la covariable: los órdenes salen de la selección automática
 sin <- datos_t |> model(sin = ARIMA(w ~ pdq() + PDQ()))
-report(sin)    # anoten los órdenes: ARIMA(p,d,q)(P,D,Q)[12]
+report(sin)
 
 o  <- c(1, 0, 2)
-so <- c(2, 1, 0)  # ESCRIBIR (P, D, Q)
+so <- c(2, 1, 0)
 
 ajustes <- datos_t |> model(
   sin = ARIMA(w ~ pdq(o[1], o[2], o[3]) + PDQ(so[1], so[2], so[3])),
@@ -329,82 +351,86 @@ ajustes <- datos_t |> model(
 ```
 
 ```{r}
-# significancia y tamaño del efecto
-# Estadístico del coeficiente
-tidy(ajustes) |> filter(.model == "con", term == "n_prom")
+#| label: tbl-comparacion-sorteos
+#| tbl-cap: "Modelos con y sin el número de sorteos sobre el logaritmo de las ventas nacionales."
+coef_sorteos <- tidy(ajustes) |> filter(.model == "con", term == "n_sorteos")
 
-# Razón de verosimilitud (1 grado de libertad)
 g   <- glance(ajustes)
 ll0 <- g$log_lik[g$.model == "sin"]
 ll1 <- g$log_lik[g$.model == "con"]
 LR  <- 2 * (ll1 - ll0)
-c(LR = LR, p = pchisq(LR, df = 1, lower.tail = FALSE))
+p_LR <- pchisq(LR, df = 1, lower.tail = FALSE)
 
-g |> select(.model, log_lik, AICc, sigma2)
-
-# Efecto en porcentaje (válido si λ = 0): mes con 5 sorteos por lotería frente a uno con 4
-b  <- tidy(ajustes) |> filter(.model == "con", term == "n_prom")
-100 * (exp(c(estimado = b$estimate,
-             inferior = b$estimate - 1.96 * b$std.error,
-             superior = b$estimate + 1.96 * b$std.error)) - 1)
-
-tidy(ajustes) |>
-  filter(.model == "con", term == "n_sorteos")
+orden <- match(c("sin", "con"), g$.model)
+kable(data.frame(Modelo = c("Sin sorteos", "Con sorteos"),
+                 logver = g$log_lik[orden], AICc = g$AICc[orden], sigma2 = g$sigma2[orden]),
+      row.names = FALSE, digits = c(0, 2, 2, 5),
+      col.names = c("Modelo", "Log-verosimilitud", "AICc", "$\\hat\\sigma^2$"))
 ```
 
-En la Tabla se observa que el coeficiente del número de sorteos es positivo (0.01653) y estadísticamente significativo ((p=9.96\times10\^{-9})). Dado que las ventas fueron transformadas mediante Box-Cox con (\lambda=0) (logaritmo), esto representa un aumento aproximado del (1.67%) en las ventas esperadas por cada sorteo ordinario adicional, manteniendo constantes las demás componentes del modelo. Este resultado evidencia una asociación positiva, pero no implica causalidad.\\
+El coeficiente del número de sorteos es positivo, `r num(coef_sorteos$estimate, 4)` (error estándar `r num(coef_sorteos$std.error, 4)`), y estadísticamente significativo (valor p `r valor_p(coef_sorteos$p.value)`). Como las ventas están en logaritmo ($\lambda = 0$), cada sorteo ordinario adicional se asocia con un aumento cercano al `r num(100 * (exp(coef_sorteos$estimate) - 1), 1)` % en las ventas esperadas, con las demás componentes del modelo constantes. Es una asociación y no implica causalidad.
 
-Asimismo, la prueba de razón de verosimilitudes presenta un estadístico de (LR=32.30) y un (p)-valor de (1.32\times10\^{-8}), lo que respalda la inclusión de la covariable. Esto coincide con la comparación de modelos (Tabla\~\ref{tab:comparacion_sorteos}), donde el modelo con número de sorteos presenta un menor AICc ((-399.71)) y una menor varianza residual ((0.00353)).\\
+La prueba de razón de verosimilitudes da $LR =$ `r num(LR)` con un grado de libertad (valor p `r valor_p(p_LR)`), lo que respalda la inclusión de la covariable. La @tbl-comparacion-sorteos muestra además que el modelo con sorteos tiene menor AICc (`r num(g$AICc[g$.model == "con"])` frente a `r num(g$AICc[g$.model == "sin"])`) y menor varianza residual.
 
 En conjunto, estos resultados exploratorios favorecen la inclusión del número de sorteos como covariable. Sin embargo, su utilidad para mejorar los pronósticos deberá comprobarse mediante la validación fuera de muestra, utilizando MASE, RMSE, cobertura de intervalos y la prueba de Diebold--Mariano.
 
 ## Ventas mensuales nacionales por periodo
 
 ```{r}
-base <- read.csv("../datos/procesados/base_filtrada_ajustada.csv")          # anio, mes, total, ventas_mill
+base <- read.csv("../datos/procesados/base_filtrada.csv")
+base$ventas_mill[is.na(base$ventas_mill)] <- 0    # abril de 2020: sin sorteos
 base$periodo <- cut(base$anio, c(2011, 2019, 2020, 2026),
                     labels = c("2012-2019", "2020", "2021-2026"))
 ```
 
 ```{r}
-nac$periodo <- cut(base$anio, c(2011, 2019, 2020, 2026),
-                    labels = c("2012-2019", "2020", "2021-2026"))
-
+#| label: tbl-periodos
+#| tbl-cap: "Ventas mensuales nacionales por periodo, en millones de pesos corrientes. Abril de 2020 entra con ventas iguales a cero."
 # 1. Descriptivos por periodo
 desc <- do.call(rbind, lapply(split(base$ventas_mill, base$periodo), function(x)
   data.frame(n = length(x), media = mean(x), mediana = median(x),
              sd = sd(x), min = min(x), max = max(x))))
-knitr::kable(desc, digits = 0)
+knitr::kable(desc, digits = 0, format.args = list(big.mark = "."),
+             col.names = c("n", "Media", "Mediana", "Desv. estándar", "Mínimo", "Máximo"))
+```
 
-# 2. Boxplot (con los puntos, para que se vean los 12 meses de 2020)
+```{r}
+#| label: fig-periodos
+#| fig-cap: "Ventas mensuales nacionales por periodo. Cada punto es un mes."
+#| fig-width: 6
+#| fig-height: 4.5
 g <- ggplot(base, aes(periodo, ventas_mill)) +
   geom_boxplot(fill = "purple", alpha = 0.3, outlier.shape = NA) +
   geom_jitter(width = 0.15, size = 1, color = "purple") +
-  labs(x = "Periodo", y = "Ventas mensuales (millones de pesos corrientes)",
-       title = "Ventas nacionales por periodo") +
+  labs(x = "Periodo", y = "Ventas mensuales (millones de pesos corrientes)") +
   theme_minimal()
 
 
-ggsave("boxplot_periodos.png", g, width = 6, height = 4.5, dpi = 300)
+g
 ```
 
-La Figura compara las ventas mensuales de tres periodos. En 2012–2019, la mitad de los meses está entre unos 35.000 y 44.500 millones de pesos, con una mediana cercana a 40.000. Los puntos más altos, que llegan hasta unos 76.000, son meses sueltos de ventas fuertes, probablemente diciembre. En 2020 la mediana es parecida (cerca de 38.500), pero la caja es mucho más ancha y el rango llega hasta cero. Eso significa que los meses de ese año se comportaron de forma muy desigual: la mayoría quedó en un nivel normal, pero unos pocos cayeron muy por debajo, con un mes en cero y otros cerca de 13.000 y 27.000. Esto coincide con la suspensión de los sorteos durante la cuarentena. En 2021–2026 el nivel es claramente más alto: la mediana ronda los 66.000 y la mitad de los meses está entre unos 57.000 y 71.500. Los máximos pasan de 100.000. Esta diferencia se debe en parte al crecimiento de las ventas y en parte a que la serie está en pesos corrientes, así que incluye el efecto de la inflación. En conjunto, el gráfico muestra tres cosas: un nivel más alto después de 2020, una variabilidad mucho mayor durante 2020 y ningún cambio importante en la mediana de ese año frente al periodo anterior. Por eso, lo correcto es decir que la serie cambió de nivel y de comportamiento alrededor de 2020, sin afirmar que la pandemia fue la causa; esa pregunta se retoma en la sección donde se estima el efecto de la intervención de 2020, que distingue la caída transitoria del cambio de nivel posterior.
+La @fig-periodos compara las ventas mensuales de tres periodos. En 2012–2019, la mitad de los meses está entre unos 35.000 y 44.500 millones de pesos, con una mediana cercana a 40.000. Los puntos más altos, que llegan hasta unos 76.000, son meses sueltos de ventas fuertes, probablemente diciembre. En 2020 la mediana es parecida (cerca de 38.500), pero la caja es mucho más ancha y el rango llega hasta cero. Eso significa que los meses de ese año se comportaron de forma muy desigual: la mayoría quedó en un nivel normal, pero unos pocos cayeron muy por debajo, con un mes en cero y otros cerca de 13.000 y 27.000. Esto coincide con la suspensión de los sorteos durante la cuarentena. En 2021–2026 el nivel es claramente más alto: la mediana ronda los 66.000 y la mitad de los meses está entre unos 57.000 y 71.500. Los máximos pasan de 100.000. Esta diferencia se debe en parte al crecimiento de las ventas y en parte a que la serie está en pesos corrientes, así que incluye el efecto de la inflación. En conjunto, el gráfico muestra tres cosas: un nivel más alto después de 2020, una variabilidad mucho mayor durante 2020 y ningún cambio importante en la mediana de ese año frente al periodo anterior. Por eso, lo correcto es decir que la serie cambió de nivel y de comportamiento alrededor de 2020, sin afirmar que la pandemia fue la causa; esa pregunta se retoma en la sección donde se estima el efecto de la intervención de 2020, que distingue la caída transitoria del cambio de nivel posterior.
 
 ### Comparaciones por pares de las ventas mensuales entre periodos
 
 ```{r}
+#| label: tbl-pares
+#| tbl-cap: "Valores p de las comparaciones por pares (Wilcoxon con corrección de Holm)."
 # Kruskal-Wallis y tamaño del efecto
 kw <- kruskal.test(ventas_mill ~ periodo, data = base)
-kw
-epsilon2 <- unname(kw$statistic) / (nrow(base) - 1)   
-epsilon2
+epsilon2 <- unname(kw$statistic) / (nrow(base) - 1)
 
 # Comparaciones por pares (Wilcoxon con corrección de Holm)
-pairwise.wilcox.test(base$ventas_mill, base$periodo,
-                     p.adjust.method = "holm", exact = FALSE)
+pw <- pairwise.wilcox.test(base$ventas_mill, base$periodo,
+                           p.adjust.method = "holm", exact = FALSE)$p.value
+kable(data.frame(Comparacion = c("2012-2019 frente a 2020", "2012-2019 frente a 2021-2026",
+                                 "2020 frente a 2021-2026"),
+                 p = valor_p(c(pw["2020", "2012-2019"], pw["2021-2026", "2012-2019"],
+                               pw["2021-2026", "2020"]))),
+      row.names = FALSE, col.names = c("Comparación", "Valor p"))
 ```
 
-La Tabla muestran que el nivel de ventas de 2021–2026 es distinto al de los otros dos periodos: tanto frente a 2012–2019 como frente a 2020, la diferencia es muy clara, y coincide con lo que se ve en el gráfico, donde esa caja está bastante más arriba. En cambio, entre 2012–2019 y 2020 no se encontró una diferencia en el nivel (valor p de 0,51). Esto no quiere decir que 2020 haya sido un año normal. Significa que la mitad central de sus meses se parece en nivel a la de los años anteriores, aunque unos pocos meses cayeron mucho (uno llegó a cero). Esta prueba compara dónde se ubican los valores, y no mide qué tan dispersos son, por eso no detecta que 2020 fue mucho más variable
+La prueba de Kruskal-Wallis rechaza que los tres periodos tengan el mismo nivel ($\chi^2_2 =$ `r num(unname(kw$statistic))`, valor p `r valor_p(kw$p.value)`), con un tamaño del efecto $\varepsilon^2 =$ `r num(epsilon2)`. Las comparaciones por pares (@tbl-pares) muestran que el nivel de 2021–2026 es distinto al de los otros dos periodos, lo que coincide con la @fig-periodos, donde esa caja está bastante más arriba. En cambio, entre 2012–2019 y 2020 no se encontró una diferencia en el nivel (valor p de `r num(pw["2020", "2012-2019"])`). Esto no quiere decir que 2020 haya sido un año normal: la mitad central de sus meses se parece en nivel a la de los años anteriores, aunque unos pocos meses cayeron mucho y uno llegó a cero. La prueba compara dónde se ubican los valores y no qué tan dispersos son, por eso no detecta que 2020 fue mucho más variable.
 
 ::: panel-tabset
 # División de los datos
@@ -578,9 +604,9 @@ ggplot(ic_modelo$perfil, aes(lambda, logver)) +
   theme_minimal()
 ```
 
-En la versión anterior, $\lambda$ se estimaba con la verosimilitud perfilada de una regresión auxiliar con tendencia lineal y variables indicadoras de mes (`ic_lambda`). Con esa regresión se obtiene $\hat\lambda =$ `r num(ic_auxiliar["lambda"])`, con intervalo \[`r num(ic_auxiliar["inf"])`; `r num(ic_auxiliar["sup"])`\] (@tbl-lambda). Esa regresión supone una tendencia determinística y un patrón estacional fijo, y la serie no cumple ninguno de los dos supuestos. El paso 4 muestra raíces unitarias. Además, la prima de diciembre (diciembre sobre el promedio de enero a noviembre) pasó de `r num(prima_diciembre[1])` en 2013 a `r num(prima_diciembre[2])` en 2016. Cuando el modelo auxiliar está mal especificado, $\lambda$ termina compensando esa mala especificación.
+Una primera forma de estimar $\lambda$ es la verosimilitud perfilada de una regresión auxiliar con tendencia lineal y variables indicadoras de mes (`ic_lambda`). Con esa regresión se obtiene $\hat\lambda =$ `r num(ic_auxiliar["lambda"])`, con intervalo \[`r num(ic_auxiliar["inf"])`; `r num(ic_auxiliar["sup"])`\] (@tbl-lambda). Esa regresión supone una tendencia determinística y un patrón estacional fijo, y la serie no cumple ninguno de los dos supuestos. El paso 4 muestra raíces unitarias. Además, la prima de diciembre (diciembre sobre el promedio de enero a noviembre) pasó de `r num(prima_diciembre[1])` en 2013 a `r num(prima_diciembre[2])` en 2016. Cuando el modelo auxiliar está mal especificado, $\lambda$ termina compensando esa mala especificación.
 
-Box y Cox (1964) proponen estimar $\lambda$ junto con los parámetros del modelo que se va a usar. Por eso el perfil se recalcula bajo la regresión con errores SARIMA(0,1,1)(0,1,1)$_{12}$, con el número de sorteos y los pulsos de 2020, que es la estructura de referencia de los candidatos. Con ella, $\hat\lambda =$ `r num(ic_modelo$intervalo["lambda"])` y el intervalo al 95 % es \[`r num(ic_modelo$intervalo["inf"])`; `r num(ic_modelo$intervalo["sup"])`\] (@fig-perfil). El intervalo no contiene 1 ni 0,5 pero sí contiene 0. Por el criterio de la clase 16 se aplica el logaritmo natural, $w_t = \log y_t$. La transformación logarítmica permite además leer los coeficientes de los regresores como cambios porcentuales.
+Box y Cox (1964) proponen estimar $\lambda$ junto con los parámetros del modelo que se va a usar. Por eso el perfil se recalcula bajo la regresión con errores SARIMA(0,1,1)(0,1,1)$_{12}$, con el número de sorteos y los pulsos de 2020, que es la estructura de referencia de los candidatos. Con ella, $\hat\lambda =$ `r num(ic_modelo$intervalo["lambda"])` y el intervalo al 95 % es \[`r num(ic_modelo$intervalo["inf"])`; `r num(ic_modelo$intervalo["sup"])`\] (@fig-perfil). El intervalo no contiene 1 ni 0,5 pero sí contiene 0. Con el criterio de decisión adoptado (si el intervalo contiene 1 no se transforma; si no, pero contiene 0,5, se usa la raíz cuadrada; si no, pero contiene 0, el logaritmo) se aplica el logaritmo natural, $w_t = \log y_t$. La transformación logarítmica permite además leer los coeficientes de los regresores como cambios porcentuales.
 
 El método de Guerrero da `r num(g_nac)`, que es el límite inferior del intervalo de búsqueda de `BoxCox.lambda` ($[-1, 2]$). Al no ser un valor interior, no es una estimación interpretable y no se usa para decidir.
 
@@ -789,7 +815,7 @@ Como el modelo es una regresión con errores SARIMA, la ACF y la PACF se leen so
 
 ## Modelos candidatos de la iteración 1
 
-Los candidatos son los mismos de la versión anterior, ahora con el número de sorteos y los pulsos de 2020 como regresores y con drift. **M1**, SARIMA(2,0,0)(0,1,1)$_{12}$, es la lectura directa de la PACF (corte en el rezago 2) con una media móvil estacional. **M2**, SARIMA(3,0,0)(0,1,1)$_{12}$, añade el rezago 3 para que el AICc y la significancia decidan si sobra. **M3**, SARIMA(1,0,1)(0,1,1)$_{12}$, describe el decaimiento de la ACF con una mezcla de AR y MA. **M4**, SARIMA(2,0,0)(1,1,0)$_{12}$, representa la estacionalidad con un autorregresivo estacional. **M5**, SARIMA(2,0,1)(0,1,1)$_{12}$, es el más grande y sirve para ver si una media móvil regular mejora a M1.
+Todos los candidatos tienen el número de sorteos y los pulsos de 2020 como regresores y llevan drift. **M1**, SARIMA(2,0,0)(0,1,1)$_{12}$, es la lectura directa de la PACF (corte en el rezago 2) con una media móvil estacional. **M2**, SARIMA(3,0,0)(0,1,1)$_{12}$, añade el rezago 3 para que el AICc y la significancia decidan si sobra. **M3**, SARIMA(1,0,1)(0,1,1)$_{12}$, describe el decaimiento de la ACF con una mezcla de AR y MA. **M4**, SARIMA(2,0,0)(1,1,0)$_{12}$, representa la estacionalidad con un autorregresivo estacional. **M5**, SARIMA(2,0,1)(0,1,1)$_{12}$, es el más grande y sirve para ver si una media móvil regular mejora a M1.
 
 ## Estimación de la iteración 1
 
@@ -1085,380 +1111,11 @@ kable(especificaciones[, c("Iteracion", "Modelo", "Especificacion", "K", "AICc",
                     "LB(12) p", "LB(24) p", "Decisión"))
 ```
 
-# Validación
+# Iteración 4: estacionalidad determinística
 
-```{r}
-options(OutDec = ",", knitr.kable.NA = "")
-num <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",",
-                                  big.mark = ".")
-valor_p <- function(p) ifelse(is.na(p), "NA", ifelse(p < 0.0001, "< 0,0001", num(p, 4)))
-```
+En M6 el intervalo al 95 % de la media móvil estacional, \[`r num(coef_m6$Li[coef_m6$Termino == "sma1"], 2)`; `r num(coef_m6$Ls[coef_m6$Termino == "sma1"], 2)`\], alcanza $-1$ (@tbl-m6). Una media móvil estacional cercana a $-1$ se cancela casi por completo con la diferencia estacional, señal de que esa diferencia puede estar sobrando y de que parte de la estacionalidad es determinística. Esta iteración prueba la alternativa: se quita la diferencia estacional ($D = 0$), se mantiene la ordinaria ($d = 1$) y la estacionalidad se modela como determinística, con 11 variables indicadoras de mes (enero es el mes base). Se parte de los mismos regresores $X$ de las demás iteraciones.
 
-# Parámetros de la validación (se declaran aquí y no se tocan después)
-
-```{r}
-M_BASE <- 5000      # trayectorias simuladas en el análisis principal
-M_SENS <- 1000      # trayectorias en los escenarios de sensibilidad
-# Para probar que todo corre: M_BASE <- 200; M_SENS <- 200 (y borrar ../resultados/)
-```
-
-# Datos y regresores
-
-Se usa la serie nacional completa (174 meses) y la misma matriz de regresores de la sección anterior (sorteos y pulsos de 2020), construida ahora para todos los meses. Los sorteos y los pulsos son conocidos antes de cada origen, así que no hay información del futuro en $X$.
-
-```{r}
-#| label: datos
-base_filtrada <- read.csv("../datos/procesados/base_filtrada.csv")
-obs <- base_filtrada |> mutate(fecha = yearmonth(make_date(anio, mes, 1)))
-div <- dividir_datos(obs)
-
-fechas <- as.Date(div$serie$fecha)
-y0 <- div$serie$ventas_mill
-y0[fechas == as.Date("2020-04-01")] <- 0     # abril de 2020: cero observado (sin sorteos)
-stopifnot(!anyNA(y0), length(y0) == 174, div$t1 == 144)
-datos <- data.frame(fecha = fechas, y0 = y0)
-
-sorteos <- contar_sorteos(year(fechas), month(fechas))
-meses_2020 <- as.Date(c("2020-03-01", "2020-05-01", "2020-06-01",
-                        "2020-07-01", "2020-08-01"))
-X_full <- as.matrix(construir_regresores(fechas, sorteos, meses_2020))
-stopifnot(nrow(X_full) == 174, ncol(X_full) == 6)
-colnames(X_full)
-```
-
-# Protocolo de la validación
-
--   **Especificación.** La del modelo final de la sección anterior, SARIMA(0,1,1)(1,1,1)$_{12}$ con sorteos y pulsos, elegida con los 144 meses de entrenamiento (hasta diciembre de 2023). Como el primer origen es diciembre de 2023, esa elección no usa ningún dato de los meses que se pronostican. Los órdenes quedan fijos y los parámetros se **reestiman en cada origen**.
--   **Transformación.** $\lambda = 0$ (logaritmo), fijado con el entrenamiento. No se reestima en los orígenes.
--   **Orígenes.** $R = 25$, de diciembre de 2023 (`T = 144`) a diciembre de 2025 (`T = 168`). Último mes pronosticado: junio de 2026.
--   **Acumulado.** $h = 3$ y $h = 6$. El pronóstico es la media de 5000 acumulados simulados y el intervalo, sus cuantiles. Con innovaciones normales y parámetros tomados como verdaderos, la simulación usa los pesos $\psi$ de la Proposición 3 (se verifica en cada origen contra `predict()`).
--   **Referentes.** Ingenuo estacional del acumulado, y ETS elegido por AICc sobre la serie + 1 millón de pesos.
--   **MASE.** Escalador del ingenuo estacional del acumulado, calculado con el entrenamiento de cada origen.
--   **Decisión.** El SARIMA mejora a un referente en un horizonte si su MASE es menor y la prueba de Diebold y Mariano unilateral, corregida por horizonte, rechaza al 5 %.
-
-```{r}
-#| label: base
-#| message: false
-#| warning: false
-P_base <- preparar_escenario("base", datos, X_full)
-stopifnot(P_base$T1 == div$t1)          # mismo punto de partida que el entrenamiento
-val <- con_cache("../resultados/val_base.rds",
-                 correr_validacion(P_base, M = M_BASE, verbose = FALSE))
-res <- val$res
-met <- tabla_metricas(res)
-cob <- tabla_cobertura(res)
-dmt <- tabla_dm(res)
-```
-
-# Conclusión
-
-```{r}
-#| label: conclusion
-#| results: asis
-nom_ref <- c(snaive = "el ingenuo estacional", ets = "el ETS")
-frases <- vapply(seq_len(nrow(dmt)), function(i) {
-  d <- dmt[i, ]
-  sprintf("A %d meses el SARIMA con sorteos %s a %s (MASE %s frente a %s, razón %s; DM* = %s, valor p %s).",
-          d$h, ifelse(d$mejora, "mejora", "no mejora"), nom_ref[d$referente],
-          num(d$MASE_sarima, 3), num(d$MASE_ref, 3), num(d$razon_MASE, 2),
-          num(d$DM, 2), valor_p(d$p))
-}, character(1))
-cat(paste(frases, collapse = " "))
-```
-
-A 3 meses el SARIMA con sorteos mejora a el ETS (MASE 0,337 frente a 0,434, razón 0,78; DM\* = -2,40, valor p 0,0123). A 6 meses el SARIMA con sorteos no mejora a el ingenuo estacional (MASE 0,309 frente a 0,493, razón 0,63; DM\* = -1,18, valor p 0,1253). A 6 meses el SARIMA con sorteos no mejora a el ETS (MASE 0,309 frente a 0,313, razón 0,99; DM\* = -0,01, valor p 0,4950).
-
-Con $R = 25$ orígenes la prueba tiene poca potencia: no rechazar no es evidencia de que los modelos sean iguales.
-
-# Origen móvil
-
-```{r}
-#| label: tbl-metricas
-#| tbl-cap: "MASE, RMSE (millones de pesos) y MAPE (%) del acumulado, sobre los 25 orígenes."
-tm <- met |> mutate(modelo = etiquetas_modelo[modelo])
-kable(tm, digits = c(0, 0, 0, 3, 0, 2), format.args = list(decimal.mark = ",", big.mark = "."),
-      col.names = c("Modelo", "h", "R", "MASE", "RMSE", "MAPE (%)"))
-```
-
-El MASE del SARIMA es menor que el del ingenuo estacional en ambos horizontes: 0,337 frente a 0,502 a 3 meses y 0,309 frente a 0,493 a 6 meses. El ETS también presenta un MASE menor que el ingenuo estacional. Sin embargo, estas diferencias descriptivas no implican necesariamente una mejora estadísticamente significativa, por lo que deben interpretarse junto con la prueba de Diebold-Mariano.
-
-El RMSE confirma que SARIMA es el mejor a 3 meses (7.541), mientras que a 6 meses ETS presenta el menor valor (11.518), seguido de SARIMA (12.925). Sin embargo, SARIMA sigue siendo mejor que el ingenuo en ambos horizontes. La diferencia entre MASE y RMSE a 6 meses sugiere que algunos errores individuales de SARIMA podrían ser mayores, aspecto que se revisa mediante los errores por origen.
-
-El MAPE de SARIMA es 2,65% a 3 meses y 2,33% a 6 meses, inferior al ETS y al ingenuo estacional. Estos valores se mantienen dentro del rango esperado y por debajo del umbral de revisión de 7,5%. En conjunto, el SARIMA presenta un comportamiento visual favorable, aunque esta apreciación debe complementarse con las métricas de error y las pruebas estadísticas de comparación, especialmente frente al ingenuo estacional.
-
-```{r}
-#| label: fig-acumulados
-#| fig-cap: "Acumulado observado (gris) y pronosticado (morado) por origen, con intervalos al 80 y 95 %."
-#| fig-height: 6
-#| fig-width: 10
-grafico_acumulados(res)
-```
-
-La Figura muestra los valores observados y pronosticados para los horizontes de 3 y 6 meses. El acumulado observado presenta un comportamiento estacional, con aumentos asociados a la inclusión de meses de mayores ventas dentro de la ventana de pronóstico.
-
-El SARIMA con sorteos sigue más de cerca los valores observados y presenta los intervalos más estrechos de los tres modelos. Las principales discrepancias se concentran alrededor de mediados de 2024 y finales de 2025. El ETS reproduce la evolución general, pero presenta intervalos más amplios, especialmente en algunos orígenes de 2024. El ingenuo estacional muestra mayores diferencias respecto a los valores observados y también intervalos más amplios.
-
-En conjunto, la figura muestra que SARIMA presenta el mejor comportamiento visual entre los tres modelos.
-
-```{r}
-#| label: fig-error
-#| fig-cap: "Error absoluto escalado por el escalador del MASE, por origen."
-#| fig-height: 5
-grafico_error_origen(res)
-```
-
-La Figura muestra el error absoluto escalado en los distintos orígenes de pronóstico. El SARIMA con sorteos presenta errores bajos en la mayor parte del período y supera a los otros modelos en muchos orígenes, aunque registra dos picos importantes alrededor de mediados de 2024 y finales de 2025. El ETS muestra un comportamiento más estable, mientras que el ingenuo estacional presenta mayor variabilidad, especialmente al inicio de la validación.
-
-Los errores grandes del SARIMA se concentran en pocos orígenes, lo que explica que a 6 meses su MASE sea similar al del ETS, pero su RMSE sea mayor. Estos picos deben contrastarse con los meses incluidos en cada acumulado para determinar si coinciden con diciembre o con cambios en el nivel de las ventas. El MAPE de SARIMA, de 2,65% a 3 meses y 2,33% a 6 meses, se encuentra dentro del rango de 2% a 7% y es inferior al del ingenuo estacional, por lo que no se activa la regla de revisión.
-
-```{r}
-#| label: ets-spec
-#| tbl-cap: "Especificaciones ETS elegidas por AICc en los 25 orígenes."
-kable(as.data.frame(table(ETS = val$ets_spec$spec)), col.names = c("ETS", "Orígenes"))
-```
-
-El modelo ETS seleccionado por AICc cambia entre los 25 orígenes: ETS(M,N,M) aparece en 8, ETS(A,N,A) en 7, ETS(M,A,M) en 6 y ETS(A,A,A) en 4. Todos incluyen estacionalidad, que es aditiva en 11 casos y multiplicativa en 14. En ninguno se selecciona una tendencia amortiguada. Además, se incluye tendencia en 10 orígenes y no en los otros 15.
-
-Por tanto, el ETS debe entenderse como un procedimiento que selecciona el modelo con menor AICc en cada origen, y no como un modelo fijo. Esto también debe tenerse en cuenta al compararlo con el SARIMA, cuya especificación se mantiene fija en todos los orígenes.
-
-```{r}
-#| label: parametros
-#| tbl-cap: "Estabilidad de los parámetros del SARIMA entre orígenes."
-par_res <- val$parametros |>
-  tidyr::pivot_longer(-origen, names_to = "parametro", values_to = "valor") |>
-  group_by(parametro) |>
-  summarise(minimo = min(valor), mediana = median(valor), maximo = max(valor), .groups = "drop")
-kable(par_res, digits = 3)
-```
-
-Los parámetros del SARIMA se mantienen bastante estables en los 25 orígenes. La media móvil regular varía entre (-0,688) y (-0,642), el autorregresivo estacional entre (0,446) y (0,516), y el coeficiente de los sorteos entre (0,016) y (0,018). Esto significa que cada sorteo adicional se asocia con un aumento aproximado de 1,6 % a 1,8 % en las ventas.
-
-La principal variación se presenta en la media móvil estacional, que toma valores entre (-1,000) y (-0,826), con una mediana de (-0,941). Estos valores están más cerca de (-1) que el valor estimado con el conjunto de entrenamiento ((-0,839)). Esto sugiere que, al incorporar nuevas observaciones, el componente estacional se acerca al límite de invertibilidad. Por tanto, la diferencia estacional podría estar capturando parte de la estacionalidad de forma excesiva, aspecto que se revisa en el análisis de sensibilidad.
-
-Si $\hat\Theta_1$ (`sma1`) se acerca a $-1$ en algún origen, el modelo deja de ser invertible ahí; se reporta y se discute junto con el resultado de $\lambda = -0{,}5$ de la sensibilidad.
-
-# Cobertura empírica
-
-```{r}
-#| label: tbl-cobertura
-#| tbl-cap: "Cobertura empírica de los intervalos de predicción del acumulado. Entre paréntesis, intervalo exacto al 95 % para la proporción."
-tc <- cob |>
-  mutate(modelo = etiquetas_modelo[modelo],
-         c80 = sprintf("%s (%s; %s)", num(cob80, 2), num(lo80, 2), num(hi80, 2)),
-         c95 = sprintf("%s (%s; %s)", num(cob95, 2), num(lo95, 2), num(hi95, 2))) |>
-  select(modelo, h, R, c80, c95)
-kable(tc, col.names = c("Modelo", "h", "R", "Cobertura al 80 %", "Cobertura al 95 %"),
-      align = "lrrrr")
-```
-
-La cobertura empírica permite evaluar qué proporción de los valores observados quedó dentro de los intervalos de predicción. Al 95 %, los tres métodos alcanzan una cobertura de 1,00 en ambos horizontes. Al 80 %, el SARIMA con sorteos presenta coberturas de 0,92 y 0,96, mientras que el ETS alcanza 1,00 en ambos horizontes. Estos resultados no muestran subcobertura; sin embargo, algunas coberturas superiores a los niveles nominales pueden indicar intervalos conservadores.
-
-Los resultados deben interpretarse con cautela, ya que solo se utilizan 25 orígenes y los acumulados de orígenes consecutivos se traslapan. Por tanto, la cobertura observada no constituye una garantía sobre el desempeño futuro de los intervalos.
-
-## Contraste con bootstrap de residuos
-
-```{r}
-#| label: bootstrap
-#| message: false
-#| warning: false
-val_boot <- con_cache("../resultados/val_boot.rds",
-                      correr_validacion(P_base, M = M_BASE, bootstrap = TRUE,
-                                        modelos = "sarima", verbose = FALSE))
-cob_boot <- tabla_cobertura(val_boot$res)
-kable(data.frame(h = cob$h[cob$modelo == "sarima"],
-                 `Normal 80` = cob$cob80[cob$modelo == "sarima"],
-                 `Bootstrap 80` = cob_boot$cob80,
-                 `Normal 95` = cob$cob95[cob$modelo == "sarima"],
-                 `Bootstrap 95` = cob_boot$cob95, check.names = FALSE),
-      digits = 2, caption = "Cobertura del SARIMA con innovaciones normales y remuestreadas.")
-```
-
-La cobertura de los intervalos del SARIMA es cercana o superior a los niveles nominales en ambos horizontes. Para el 80 %, se obtienen coberturas entre 0,92 y 0,96, mientras que para el 95 % estas se sitúan entre 0,96 y 1,00. No se aprecian diferencias sustanciales entre asumir innovaciones normales y utilizar bootstrap. En conjunto, los resultados indican una cobertura adecuada, aunque ligeramente superior a la nominal, lo que sugiere cierto conservadurismo en los intervalos de predicción.
-
-# Prueba de Diebold y Mariano
-
-Pérdida absoluta, $d_T = |e_T^{\text{SARIMA}}| - |e_T^{\text{ref}}|$, $H_0: E(d_T) = 0$ frente a $H_1: E(d_T) < 0$, con la corrección de Harvey, Leybourne y Newbold (1997) para $h$ y $R$ pequeños, contra una $t$ con $R - 1 = 24$ grados de libertad. SARIMA y los dos referentes no son modelos anidados, así que los supuestos de la prueba original se cumplen. Con $R = 25$, la potencia es baja.
-
-```{r}
-#| label: tbl-dm
-#| tbl-cap: "Diebold y Mariano corregida por horizonte. La columna final aplica la regla de decisión del proyecto."
-td <- dmt |>
-  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
-         p = valor_p(p), mejora = ifelse(mejora, "Mejora", "No mejora"))
-kable(td, digits = c(0, 0, 0, 3, 3, 2, 2, 0, 0), row.names = FALSE,
-      col.names = c("h", "Referente", "R", "MASE SARIMA", "MASE referente", "Razón",
-                    "DM*", "Valor p", "Decisión"))
-```
-
-La Tabla reporta la prueba de Diebold y Mariano unilateral, con pérdida absoluta y corrección de Harvey, Leybourne y Newbold por horizonte, sobre los 25 orígenes. A 3 meses, el SARIMA con sorteos tiene un error absoluto significativamente menor que el del ETS (DM\* = -2,40; p = 0,0123), con una razón de MASE de 0,78, por lo que según la regla definida mejora a ese referente en ese horizonte. Frente al ingenuo estacional, en cambio, la razón de MASE de 0,67 a 3 meses y de 0,63 a 6 meses no se distingue del ruido muestral al 5% (DM\* = -1,23, p = 0,1156 y DM\* = -1,18, p = 0,1253), de modo que no se encuentra evidencia suficiente de que el SARIMA mejore al ingenuo estacional. A 6 meses frente al ETS, la diferencia es prácticamente nula (DM\* = -0,01; p = 0,4950; razón de MASE de 0,99). Con solo 25 orígenes la prueba tiene poca potencia, de modo que no rechazar la hipótesis nula no constituye evidencia de que los modelos sean igual de precisos; indica únicamente que, con esta muestra, la diferencia observada no se distingue del azar.
-
-```{r}
-#| label: chequeo-dm
-#| tbl-cap: "Comprobación: valor p propio frente a forecast::dm.test (power = 1)."
-kable(chequeo_dm(res), digits = 4)
-```
-
-## Fragilidad: ¿depende de tres orígenes?
-
-```{r}
-#| label: tbl-fragilidad
-#| tbl-cap: "Se retiran los 3 orígenes en que el SARIMA más gana y se repite la prueba."
-fr <- fragilidad_dm(res, k = 3) |>
-  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
-         p_completo = valor_p(p_completo), p_sin_k = valor_p(p_sin_k))
-kable(fr, digits = 3, col.names = c("h", "Referente", "Retirados", "Valor p (completo)",
-                                    "Valor p (sin ellos)", "Razón MASE (completo)",
-                                    "Razón MASE (sin ellos)"))
-```
-
-Para evaluar la robustez de la prueba de Diebold y Mariano, se retiraron los tres orígenes en que el SARIMA con sorteos obtiene la mayor ventaja sobre cada referente y se repitió la prueba con los 22 restantes. El único resultado significativo, la mejora al ETS a 3 meses (p = 0,0123), no se sostiene: sin esos tres orígenes el valor p es 0,3719 y la razón de MASE pasa de 0,777 a 0,948, por lo que esa conclusión depende de pocos orígenes y debe considerarse frágil. A 6 meses frente al ETS, la razón de MASE pasa de 0,987 a 1,193, es decir, el empate observado se explica por tres orígenes donde el SARIMA acierta especialmente bien, y en los demás el ETS tiene menor error. Frente al ingenuo estacional, la razón de MASE se mantiene por debajo de 1 en ambos horizontes (0,806 y 0,718), pero la diferencia no es significativa ni con todos los orígenes ni sin los tres más favorables. En conjunto, el SARIMA presenta un menor MASE que el ingenuo estacional en ambos horizontes, pero esta diferencia no es estadísticamente significativa. Frente al ETS, la mejora observada a 3 meses tampoco se mantiene al retirar los tres orígenes más favorables al SARIMA. Por tanto, la evidencia disponible no permite establecer una superioridad consistente del SARIMA frente a los métodos de referencia.
-
-# Análisis de sensibilidad
-
-Se repite la validación completa (mismos 25 orígenes salvo donde se indica) bajo ocho configuraciones. Se reporta la razón de MASE entre SARIMA y referente (que no depende de la escala del escalador, que cambia entre escenarios) y la DM.
-
-| Escenario | Qué cambia |
-|----|----|
-| `base` | Ventana creciente, $\lambda = 0$ |
-| `ventana_96` | Ventana deslizante de 96 meses |
-| `sin_2020` | Marzo a agosto de 2020 tratados como ausentes en todos los modelos (sin pulsos) |
-| `sin_jul_2025` | Julio de 2025 reemplazado en el entrenamiento por un valor interpolado (SARIMA, ETS e ingenuo); se retiran de la evaluación los pares (origen, h) cuyo acumulado lo incluye |
-| `hasta_abr_26` | Serie hasta abril de 2026 (172 meses), antes del faltante del Quindío; se conservan 25 orígenes (`T` de 142 a 166) |
-| `deflactado` | Serie en pesos constantes de diciembre de 2023 (necesita `../datos/ipc.csv`) |
-| `lambda_m05` | $\lambda = -0{,}5$ en el SARIMA |
-| `seas_det` | SARIMA(0,1,1)(1,0,1)$_{12}$ con 11 indicadores mensuales: sin diferencia estacional ($D=0$), estacionalidad determinística |
-
-
-```{r}
-# Cargar la base de IPC DANE
-ipc_ancho <- read_excel("../datos/crudos/anex-IPC-Indices-oct2026.xlsx")
-meses <- c("Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto",
-           "Septiembre","Octubre","Noviembre","Diciembre")
-
-ipc_largo <- ipc_ancho |>
-  pivot_longer(-Mes, names_to = "anio", values_to = "ipc") |>
-  mutate(anio = as.integer(anio),
-         mes  = match(trimws(Mes), meses),
-         ipc  = as.numeric(gsub(",", ".", as.character(ipc)))) |>
-  filter(!is.na(ipc)) |>
-  select(anio, mes, ipc) |>
-  arrange(anio, mes)
-
-nrow(ipc_largo)        
-anyNA(ipc_largo$mes)   
-write.csv(ipc_largo, "../datos/ipc.csv", row.names = FALSE)
-```
-
-```{r}
-ipc <- validar_ipc("../datos/ipc.csv", fechas)
-length(ipc)                                    # 174
-ipc[fechas == as.Date("2023-12-01")]           # base del deflactor: 137,72
-```
-
-```{r}
-#| label: escenarios
-#| message: false
-#| warning: false
-escenarios <- list(
-  base         = list(),
-  ventana_96   = list(W = 96),
-  sin_2020     = list(excluir = seq(as.Date("2020-03-01"), as.Date("2020-08-01"), by = "month")),
-  sin_jul_2025 = list(excluir = as.Date("2025-07-01"), excluir_sarima = "interpolar"),
-  hasta_abr_26 = list(N = 172),
-  lambda_m05   = list(lambda = -0.5),
-  seas_det     = list(estacional = c(1, 0, 1), dummies_mensuales = TRUE)
-)
-
-# IPC (columnas: anio, mes, ipc), serie empalmada en base dic-2018 = 100.
-# Si el archivo no está, se omite el escenario (y el informe debe decirlo).
-ruta_ipc <- "../datos/ipc.csv"
-if (file.exists(ruta_ipc)) {
-  ipc <- validar_ipc(ruta_ipc, fechas)
-  escenarios$deflactado <- list(deflactar = list(ipc = ipc,
-                                                 base = ipc[fechas == as.Date("2023-12-01")]))
-} else {
-  message("No hay ../datos/ipc.csv: se omite el escenario deflactado.")
-}
-
-# Un archivo de caché por escenario; los escenarios fallidos no se guardan.
-esc_run <- escenarios[names(escenarios) != "base"]
-sens <- lapply(setNames(names(esc_run), names(esc_run)), function(nm)
-  con_cache(sprintf("../resultados/val_%s.rds", nm),
-            correr_escenarios(esc_run[nm], datos, X_full, M = M_SENS)[[nm]],
-            valido = function(x) is.null(x$error)))
-sens$base <- val                       # el escenario base ya se corrió con M_BASE trayectorias
-sens <- sens[names(escenarios)]
-fallidos <- names(sens)[vapply(sens, escenario_fallido, logical(1))]
-if (length(fallidos)) for (nm in fallidos) message(nm, ": ", sens[[nm]]$error)
-rs <- resumen_sensibilidad(sens)
-```
-
-```{r}
-P <- preparar_escenario("sin_jul_2025", datos, X_full,
-                        excluir = as.Date("2025-07-01"), excluir_sarima = "interpolar")
-for (T in P$T1 + 0:24) {
-  idx <- seq_len(T)
-  ytr <- interp_tr(P$y_ref[idx], P$fechas[1])
-  s <- tryCatch(sim_sarima(P, idx, T, 200, ytr = ytr), error = function(e) NULL)
-  cat(T, format(P$fechas[T], "%Y-%m"),
-      if (is.null(s)) "ERROR" else sprintf("%.0f%% finitas", 100 * mean(is.finite(s$paths[1:3, ]))), "\n")
-}
-```
-
-```{r}
-r_jul <- correr_escenarios(escenarios["sin_jul_2025"], datos, X_full, M = M_SENS)
-r_jul$sin_jul_2025$error          # NULL = corrió bien
-
-sens$sin_jul_2025 <- r_jul$sin_jul_2025
-rs <- resumen_sensibilidad(sens)
-unique(rs$escenario)
-```
-
-```{r}
-rs |> dplyr::filter(escenario %in% c("base", "sin_jul_2025", "deflactado"))
-```
-
-```{r}
-#| label: tbl-sensibilidad
-#| tbl-cap: "Sensibilidad de la comparación SARIMA frente a cada referente. La última columna marca si la decisión difiere de la del escenario base."
-ts_ <- rs |>
-  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
-         p = valor_p(p),
-         mejora = ifelse(mejora, "Mejora", "No mejora"),
-         cambia = ifelse(cambia, "Sí", "No")) |>
-  select(escenario, h, referente, R, razon_MASE, p, mejora, cob95_sarima, cambia)
-kable(ts_, digits = c(0, 0, 0, 0, 3, 0, 0, 2, 0), row.names = FALSE,
-      col.names = c("Escenario", "h", "Referente", "R", "Razón MASE", "Valor p",
-                    "Decisión", "Cobertura 95 % SARIMA", "¿Cambia?"))
-```
-
-```{r}
-#| label: resumen-cambios
-#| results: asis
-n_cambia <- sum(rs$cambia)
-cat(sprintf("En %d de %d comparaciones (escenario, horizonte, referente) la decisión difiere de la del escenario base.",
-            n_cambia, nrow(rs)))
-```
-
-
-Se repitió la validación bajo seis configuraciones alternativas al escenario base (Tabla \ref{tab:sensibilidad}): ventana deslizante de 96 meses, marzo a agosto de 2020 tratados como ausentes, julio de 2025 reemplazado por un valor interpolado, serie terminada en abril de 2026, serie deflactada con el IPC a pesos de diciembre de 2023 y, como análisis adicional, $\lambda=-0{,}5$. Como el escalador del MASE cambia entre configuraciones, la comparación se hace con la razón de MASE entre el SARIMA y cada referente y con la prueba de Diebold y Mariano. Al excluir julio de 2025 se retiran de la evaluación los acumulados que lo contienen, por lo que se usan 22 orígenes a 3 meses y 19 a 6 meses.
-
-La comparación con el ingenuo estacional es estable: en ninguna de las siete configuraciones la prueba de Diebold y Mariano rechaza al 5,% (valores $p$ entre 0,0588 y 0,9017), de modo que la decisión es siempre "no mejora". La razón de MASE queda por debajo de 1 en 11 de las 14 comparaciones. En las cinco configuraciones en pesos corrientes con $\lambda=0$ (base, ventana deslizante, 2020 ausente, julio de 2025 y abril de 2026) se mantiene entre 0,52 y 0,83, y los valores $p$ más bajos aparecen al terminar la serie en abril de 2026 ($p=0{,}0588$ a 3 meses y $p=0{,}0765$ a 6 meses). Las excepciones son $\lambda=-0{,}5$, donde el SARIMA queda peor que el ingenuo (razón de 1,19 y 1,44), y la serie deflactada, donde la ventaja prácticamente desaparece (razón de 0,98 a 3 meses y de 1,03 a 6 meses, con $p=0{,}4184$ y $p=0{,}5352$). Esto es coherente con que el ingenuo estacional repite en pesos corrientes la cifra del año anterior sin incorporar la inflación: en la serie nominal subestima en promedio 3,9,% a 3 meses y 3,7,% a 6 meses, mientras que el SARIMA y el ETS tienen sesgos de menos de 1,5 puntos porcentuales, y en la serie deflactada el sesgo del ingenuo desaparece y cambia de signo ($-1{,}6\,\%$ y $-1{,}7\,\%$). El sesgo es un promedio descriptivo sobre orígenes que se traslapan y no se estimó su incertidumbre. Por tanto, la ventaja descriptiva del SARIMA sobre el ingenuo estacional observada en pesos corrientes no debe interpretarse como una ventaja en términos reales.
-
-La comparación con el ETS es menos estable: la decisión difiere de la del escenario base en 4 de las 12 comparaciones alternativas frente a este referente, y en ninguna de las 12 frente al ingenuo estacional. A 3 meses, la mejora del SARIMA se mantiene en cinco de las siete configuraciones: con ventana deslizante (razón 0,595; $p=0{,}0196$), con julio de 2025 interpolado (razón 0,757; $p=0{,}0374$), al terminar en abril de 2026 (razón 0,628; $p=0{,}0108$) y con la serie deflactada (razón 0,635; $p=0{,}0006$), además del escenario base; desaparece al tratar marzo a agosto de 2020 como ausentes (razón 1,100; $p=0{,}8617$) y con $\lambda=-0{,}5$ (razón 1,359; $p=0{,}8999$). A 6 meses no hay mejora en el escenario base ni en tres de las otras seis configuraciones (2020 ausente, julio de 2025, abril de 2026 y $\lambda=-0{,}5$), y aparece con ventana deslizante (razón 0,573; $p=0{,}0137$) y con la serie deflactada (razón 0,708; $p=0{,}0072$). El resultado frente al ETS depende, entonces, del tratamiento de 2020, de la longitud de la ventana, de la transformación y de la deflactación, lo que concuerda con la fragilidad ya observada al retirar tres orígenes. La cobertura al 95,% del SARIMA se mantiene entre 0,92 y 1,00 en todas las configuraciones.
-
-Como análisis adicional, motivado por la media móvil estacional que se acerca a $-1$ en la validación (señal de que la diferencia estacional podría sobrar), se estimó un SARIMA(0,1,1)(1,0,1)$_{12}$ sin diferencia estacional y con once indicadores mensuales (estacionalidad determinística), conservando los sorteos, los pulsos de 2020 y $\lambda=0$. Con esta especificación la razón de MASE es menor que en el escenario base frente a ambos referentes y en ambos horizontes (a 3 meses, 0,699 frente al ETS y 0,614 frente al ingenuo, contra 0,777 y 0,672; a 6 meses, 0,849 y 0,535, contra 0,987 y 0,627). A 3 meses el SARIMA mejora al ETS ($p=0{,}0008$) y no mejora al ingenuo estacional, aunque queda cerca del umbral ($p=0{,}0608$). A 6 meses no mejora al ETS ($p=0{,}1790$), pero sí al ingenuo estacional ($p=0{,}0259$); es el único de los ocho escenarios en que el SARIMA mejora al ingenuo estacional. Este escenario se definió después de conocer los resultados del escenario base y conserva el resto de M6 sin pasar por el protocolo de especificación, por lo que se interpreta como evidencia exploratoria y no como una nueva especificación elegida.
-
-En conjunto, la conclusión de que el SARIMA con sorteos no mejora de forma significativa al ingenuo estacional es robusta a la longitud de la ventana, a la exclusión de 2020, a la exclusión de julio de 2025, a terminar la serie en abril de 2026 y a la deflactación, pero no a la forma de modelar la estacionalidad: con estacionalidad determinística, a 6 meses el SARIMA sí lo mejora. Frente al ETS, la comparación depende de la configuración.
-:::
-
-# Paso exploratorio
-
-## Iteración 4: $D = 0$, $d = 1$ con variables mensuales
-
-La media móvil estacional de M6 llega a valores cercanos a $-1$, y en la validación de origen móvil toma valores entre $-1{,}000$ y $-0{,}826$ (mediana $-0{,}941$). Eso indica que la diferencia estacional puede estar sobrediferenciando. Esta iteración prueba la alternativa: se quita la diferencia estacional ($D = 0$), se mantiene la ordinaria ($d = 1$) y la estacionalidad se modela como determinística, con 11 variables indicadoras de mes (enero es el mes base). Se parte de los mismos regresores $X$ de las demás iteraciones.
-
-### Matriz de regresores con variables mensuales
+## Matriz de regresores con variables mensuales
 
 ```{r}
 mes_ent <- month(fecha_ent)
@@ -1470,7 +1127,7 @@ X4 <- cbind(as.matrix(X), D_mes)
 
 La matriz $X_4$ es $X$ más las indicadoras de febrero a diciembre. Con $d = 1$ el modelo diferencia también estas variables, de modo que cada coeficiente mide cuánto se aparta ese mes de enero en el crecimiento mensual. Se usan 11 y no 12 indicadoras porque las 12 sumarían 1 y serían colineales con la constante.
 
-### Errores de la regresión
+## Errores de la regresión
 
 ```{r}
 errores_4 <- errores_regresion(w_obs, X4, D = 0, d = 1)
@@ -1493,11 +1150,11 @@ panel_diagnostico(graficar_serie(serie_e4, "Errores de la regresión con D = 0, 
 
 Con las variables mensuales dentro de la regresión, los errores todavía conservan dependencia estacional (@fig-iter4). La ACF en el rezago 12 vale `r num(cor_e4$acf[12])`, muy por encima de la banda de $\pm$ `r num(cor_e4$banda, 3)`, y en los rezagos 11 y 13 vale `r num(cor_e4$acf[11])` y `r num(cor_e4$acf[13])`. En el rezago 24 vale `r num(cor_e4$acf[24])`. Que el pico se corte en el 12 sugiere una media móvil estacional y no un autorregresivo estacional, y como el pico es positivo se espera un coeficiente $\Theta_1$ positivo. En el rezago 1 la ACF vale `r num(cor_e4$acf[1])` y la PACF decae en los rezagos 1 a 3 (`r num(cor_e4$pacf[1])`, `r num(cor_e4$pacf[2])` y `r num(cor_e4$pacf[3])`), lo que corresponde a una MA regular. Quedan fuera de la banda de la ACF los rezagos `r paste(fuera_e4, collapse = ", ")`.
 
-### Modelos candidatos de la iteración 4
+## Modelos candidatos de la iteración 4
 
 Todos tienen el número de sorteos, los pulsos de 2020 y las indicadoras mensuales como regresores, y llevan constante (drift). **M1**, SARIMA(0,1,1)(0,0,1)$_{12}$, es la lectura directa de las gráficas: MA(1) regular por el corte de la ACF en el rezago 1 y media móvil estacional por el pico en el 12. **M2**, SARIMA(0,1,1)(1,0,0)$_{12}$, usa un autorregresivo estacional en su lugar, para ver cuál de los dos describe mejor ese pico. **M3**, SARIMA(0,1,1)(1,0,1)$_{12}$, incluye los dos. **M4**, SARIMA(0,1,2)(0,0,1)$_{12}$, añade un segundo rezago de media móvil por el pico de la PACF en el rezago 2. **M5**, SARIMA(0,1,1)(0,0,0)$_{12}$, no tiene parte estacional y sirve de referente para comprobar que el término estacional hace falta.
 
-### Estimación de la iteración 4
+## Estimación de la iteración 4
 
 ```{r}
 especificaciones_4 <- list(
@@ -1604,7 +1261,396 @@ kable(tabla_diag4, digits = 3, row.names = FALSE,
       col.names = c("Prueba", "Estadístico", "gl", "Valor p"))
 ```
 
-La prueba de Ljung-Box (@tbl-lb-m4) tiene valores p de `r num(lb_m4$Valor_p[1], 3)`, `r num(lb_m4$Valor_p[2], 3)` y `r num(lb_m4$Valor_p[3], 3)` en 12, 24 y 36 rezagos, de modo que `r ifelse(all(lb_m4$Valor_p > 0.05), "no rechaza la ausencia de autocorrelación en ninguno", "rechaza la ausencia de autocorrelación en al menos uno")`. Jarque-Bera (valor p de `r num(jb_m4$p.value, 3)`) y Shapiro-Wilk (`r num(sw_m4$p.value, 3)`) `r ifelse(min(jb_m4$p.value, sw_m4$p.value) > 0.05, "no rechazan la normalidad", "rechazan la normalidad")`. Hay `r nrow(atipicos_m4)` residuos con valor absoluto mayor que 2,5 desviaciones estándar (@fig-residuos-m4)`r if (nrow(atipicos_m4) > 0) paste0(": ", paste0(sapply(atipicos_m4$Mes, mes_texto), " (", num(atipicos_m4$z), ")", collapse = ", "))`. La varianza de los errores es $\hat\sigma^2 =$ `r num(fit_m4$sigma2, 5)`, frente a `r num(fit_m6$sigma2, 5)` en M6.
+La prueba de Ljung-Box (@tbl-lb-m4) tiene valores p de `r num(lb_m4$Valor_p[1], 3)`, `r num(lb_m4$Valor_p[2], 3)` y `r num(lb_m4$Valor_p[3], 3)` en 12, 24 y 36 rezagos, de modo que `r ifelse(all(lb_m4$Valor_p > 0.05), "no rechaza la ausencia de autocorrelación en ninguno", "rechaza la ausencia de autocorrelación en al menos uno")`. Jarque-Bera (valor p `r valor_p(jb_m4$p.value)`) y Shapiro-Wilk (`r valor_p(sw_m4$p.value)`) `r ifelse(min(jb_m4$p.value, sw_m4$p.value) > 0.05, "no rechazan la normalidad", "rechazan la normalidad")`. `r if (nrow(atipicos_m4) == 1) "Hay un residuo" else paste("Hay", nrow(atipicos_m4), "residuos")` con valor absoluto mayor que 2,5 desviaciones estándar (@fig-residuos-m4)`r if (nrow(atipicos_m4) > 0) paste0(": ", paste0(sapply(atipicos_m4$Mes, mes_texto), " (", num(atipicos_m4$z), ")", collapse = ", "))`. La varianza de los errores es $\hat\sigma^2 =$ `r num(fit_m4$sigma2, 5)`, frente a `r num(fit_m6$sigma2, 5)` en M6.
+
+## Decisión
+
+M6 se mantiene como modelo final. Los dos modelos pasan la prueba de Ljung-Box, pero los residuos de M6 no rechazan la normalidad y los de M2 sí, de modo que los intervalos gaussianos del pronóstico solo están respaldados con M6. Los AICc no permiten elegir entre los dos, porque las series diferenciadas son distintas. Con esta iteración, el número de especificaciones estimadas con el entrenamiento sube de `r nrow(especificaciones)` a `r nrow(especificaciones) + nrow(tabla_4)`.
+
+La duda sobre la estacionalidad se evalúa fuera de muestra: M2, elegido con el entrenamiento y con la misma regla que M6, se valida con los mismos 25 orígenes como especificación alternativa (escenario `estac_det` del análisis de sensibilidad). Esta iteración se agregó después de una primera ronda de validación, en la que la media móvil estacional de M6 llegó a $-1$ en varios orígenes (@tbl-parametros). Por eso su resultado se reporta como análisis de sensibilidad y no reemplaza la comparación principal, que se definió antes de ver los errores de prueba.
+
+# Validación
+
+```{r}
+options(OutDec = ",", knitr.kable.NA = "")
+num <- function(x, d = 2) formatC(x, format = "f", digits = d, decimal.mark = ",",
+                                  big.mark = ".")
+valor_p <- function(p) ifelse(is.na(p), "NA", ifelse(p < 0.0001, "< 0,0001", num(p, 4)))
+```
+
+# Parámetros de la validación (se declaran aquí y no se tocan después)
+
+```{r}
+M_BASE <- 5000      # trayectorias simuladas en el análisis principal
+M_SENS <- 1000      # trayectorias en los escenarios de sensibilidad
+# Para probar que todo corre: M_BASE <- 200; M_SENS <- 200 (y borrar ../resultados/)
+```
+
+# Datos y regresores
+
+Se usa la serie nacional completa (174 meses) y la misma matriz de regresores de la sección anterior (sorteos y pulsos de 2020), construida ahora para todos los meses. Los sorteos y los pulsos son conocidos antes de cada origen, así que no hay información del futuro en $X$.
+
+```{r}
+#| label: datos
+base_filtrada <- read.csv("../datos/procesados/base_filtrada.csv")
+obs <- base_filtrada |> mutate(fecha = yearmonth(make_date(anio, mes, 1)))
+div <- dividir_datos(obs)
+
+fechas <- as.Date(div$serie$fecha)
+y0 <- div$serie$ventas_mill
+y0[fechas == as.Date("2020-04-01")] <- 0     # abril de 2020: cero observado (sin sorteos)
+stopifnot(!anyNA(y0), length(y0) == 174, div$t1 == 144)
+datos <- data.frame(fecha = fechas, y0 = y0)
+
+sorteos <- contar_sorteos(year(fechas), month(fechas))
+meses_2020 <- as.Date(c("2020-03-01", "2020-05-01", "2020-06-01",
+                        "2020-07-01", "2020-08-01"))
+X_full <- as.matrix(construir_regresores(fechas, sorteos, meses_2020))
+stopifnot(nrow(X_full) == 174, ncol(X_full) == 6)
+```
+
+# Protocolo de la validación
+
+- **Especificación.** La del modelo final de la sección anterior, SARIMA(0,1,1)(1,1,1)$_{12}$ con sorteos y pulsos, elegida con los 144 meses de entrenamiento (hasta diciembre de 2023). Como el primer origen es diciembre de 2023, esa elección no usa ningún dato de los meses que se pronostican. Los órdenes quedan fijos y los parámetros se **reestiman en cada origen**.
+- **Transformación.** $\lambda = 0$ (logaritmo), fijado con el entrenamiento. No se reestima en los orígenes.
+- **Orígenes.** $R = 25$, de diciembre de 2023 (`T = 144`) a diciembre de 2025 (`T = 168`). Último mes pronosticado: junio de 2026.
+- **Acumulado.** $h = 3$ y $h = 6$. El pronóstico es la media de 5000 acumulados simulados y el intervalo, sus cuantiles. Con innovaciones normales y parámetros tomados como verdaderos, la simulación usa los pesos $\psi$ de la Proposición 3 (se verifica en cada origen contra `predict()`).
+- **Referentes.** Ingenuo estacional del acumulado, y ETS elegido por AICc sobre la serie + 1 millón de pesos.
+- **MASE.** Escalador del ingenuo estacional del acumulado, calculado con el entrenamiento de cada origen.
+- **Decisión.** El SARIMA mejora a un referente en un horizonte si su MASE es menor y la prueba de Diebold y Mariano unilateral, corregida por horizonte, rechaza al 5 %.
+
+```{r}
+#| label: base
+#| message: false
+#| warning: false
+P_base <- preparar_escenario("base", datos, X_full)
+stopifnot(P_base$T1 == div$t1)          # mismo punto de partida que el entrenamiento
+val <- con_cache("../resultados/val_base.rds",
+                 correr_validacion(P_base, M = M_BASE, verbose = FALSE))
+res <- val$res
+met <- tabla_metricas(res)
+cob <- tabla_cobertura(res)
+dmt <- tabla_dm(res)
+```
+
+# Conclusión
+
+```{r}
+#| label: conclusion
+#| results: asis
+nom_ref <- c(snaive = "al ingenuo estacional", ets = "al ETS")
+frases <- vapply(seq_len(nrow(dmt)), function(i) {
+  d <- dmt[i, ]
+  sprintf("A %d meses el SARIMA con sorteos %s %s (MASE %s frente a %s, razón %s; DM* = %s, valor p %s).",
+          d$h, ifelse(d$mejora, "mejora", "no mejora"), nom_ref[d$referente],
+          num(d$MASE_sarima, 3), num(d$MASE_ref, 3), num(d$razon_MASE, 2),
+          num(d$DM, 2), valor_p(d$p))
+}, character(1))
+cat(paste(frases, collapse = " "))
+```
+
+Con $R = 25$ orígenes la prueba tiene poca potencia: no rechazar no es evidencia de que los modelos sean iguales.
+
+# Origen móvil
+
+```{r}
+#| label: tbl-metricas
+#| tbl-cap: "MASE, RMSE (millones de pesos) y MAPE (%) del acumulado, sobre los 25 orígenes."
+tm <- met |> mutate(modelo = etiquetas_modelo[modelo])
+kable(tm, digits = c(0, 0, 0, 3, 0, 2), format.args = list(decimal.mark = ",", big.mark = "."),
+      col.names = c("Modelo", "h", "R", "MASE", "RMSE", "MAPE (%)"))
+```
+
+El MASE del SARIMA es menor que el del ingenuo estacional en ambos horizontes: 0,337 frente a 0,502 a 3 meses y 0,309 frente a 0,493 a 6 meses. El ETS también presenta un MASE menor que el ingenuo estacional. Sin embargo, estas diferencias descriptivas no implican necesariamente una mejora estadísticamente significativa, por lo que deben interpretarse junto con la prueba de Diebold-Mariano.
+
+El RMSE confirma que SARIMA es el mejor a 3 meses (7.541), mientras que a 6 meses ETS presenta el menor valor (11.518), seguido de SARIMA (12.925). Sin embargo, SARIMA sigue siendo mejor que el ingenuo en ambos horizontes. La diferencia entre MASE y RMSE a 6 meses sugiere que algunos errores individuales de SARIMA podrían ser mayores, aspecto que se revisa mediante los errores por origen.
+
+El MAPE de SARIMA es 2,65% a 3 meses y 2,33% a 6 meses, inferior al ETS y al ingenuo estacional. Estos valores están dentro del rango de 2 % a 7 % definido en el protocolo, así que no se activa la regla de revisión. En conjunto, el SARIMA presenta un comportamiento visual favorable, aunque esta apreciación debe complementarse con las métricas de error y las pruebas estadísticas de comparación, especialmente frente al ingenuo estacional.
+
+```{r}
+#| label: fig-acumulados
+#| fig-cap: "Acumulado observado (gris) y pronosticado (morado) por origen, con intervalos al 80 y 95 %."
+#| fig-height: 6
+#| fig-width: 10
+grafico_acumulados(res)
+```
+
+La @fig-acumulados muestra los valores observados y pronosticados para los horizontes de 3 y 6 meses. El acumulado observado presenta un comportamiento estacional, con aumentos asociados a la inclusión de meses de mayores ventas dentro de la ventana de pronóstico.
+
+El SARIMA con sorteos sigue más de cerca los valores observados y presenta los intervalos más estrechos de los tres modelos. Las principales discrepancias se concentran alrededor de mediados de 2024 y finales de 2025. El ETS reproduce la evolución general, pero presenta intervalos más amplios, especialmente en algunos orígenes de 2024. El ingenuo estacional muestra mayores diferencias respecto a los valores observados y también intervalos más amplios.
+
+En conjunto, la figura muestra que SARIMA presenta el mejor comportamiento visual entre los tres modelos.
+
+```{r}
+#| label: fig-error
+#| fig-cap: "Error absoluto escalado por el escalador del MASE, por origen."
+#| fig-height: 5
+grafico_error_origen(res)
+```
+
+La @fig-error muestra el error absoluto escalado en los distintos orígenes de pronóstico. El SARIMA con sorteos presenta errores bajos en la mayor parte del período y supera a los otros modelos en muchos orígenes, aunque registra dos picos importantes alrededor de mediados de 2024 y finales de 2025. El ETS muestra un comportamiento más estable, mientras que el ingenuo estacional presenta mayor variabilidad, especialmente al inicio de la validación.
+
+Los errores grandes del SARIMA se concentran en pocos orígenes, lo que explica que a 6 meses su MASE sea similar al del ETS, pero su RMSE sea mayor. Estos picos deben contrastarse con los meses incluidos en cada acumulado para determinar si coinciden con diciembre o con cambios en el nivel de las ventas. El MAPE del SARIMA, de 2,65 % a 3 meses y 2,33 % a 6 meses, es inferior al del ingenuo estacional.
+
+```{r}
+#| label: tbl-ets-spec
+#| tbl-cap: "Especificaciones ETS elegidas por AICc en los 25 orígenes."
+kable(as.data.frame(table(ETS = val$ets_spec$spec)), col.names = c("ETS", "Orígenes"))
+```
+
+El modelo ETS seleccionado por AICc cambia entre los 25 orígenes (@tbl-ets-spec): ETS(M,N,M) aparece en 8, ETS(A,N,A) en 7, ETS(M,A,M) en 6 y ETS(A,A,A) en 4. Todos incluyen estacionalidad, que es aditiva en 11 casos y multiplicativa en 14. En ninguno se selecciona una tendencia amortiguada. Además, se incluye tendencia en 10 orígenes y no en los otros 15.
+
+Por tanto, el ETS debe entenderse como un procedimiento que selecciona el modelo con menor AICc en cada origen, y no como un modelo fijo. Esto también debe tenerse en cuenta al compararlo con el SARIMA, cuya especificación se mantiene fija en todos los orígenes.
+
+```{r}
+#| label: tbl-parametros
+#| tbl-cap: "Estabilidad de los parámetros del SARIMA entre orígenes."
+par_res <- val$parametros |>
+  tidyr::pivot_longer(-origen, names_to = "parametro", values_to = "valor") |>
+  group_by(parametro) |>
+  summarise(minimo = min(valor), mediana = median(valor), maximo = max(valor), .groups = "drop")
+kable(par_res, digits = 3)
+```
+
+Los parámetros del SARIMA se mantienen bastante estables en los 25 orígenes (@tbl-parametros). La media móvil regular varía entre (-0,688) y (-0,642), el autorregresivo estacional entre (0,446) y (0,516), y el coeficiente de los sorteos entre (0,016) y (0,018). Esto significa que cada sorteo adicional se asocia con un aumento aproximado de 1,6 % a 1,8 % en las ventas.
+
+La principal variación se presenta en la media móvil estacional, que toma valores entre (-1,000) y (-0,826), con una mediana de (-0,941). Estos valores están más cerca de (-1) que el valor estimado con el conjunto de entrenamiento ((-0,839)). Esto sugiere que, al incorporar nuevas observaciones, el componente estacional se acerca al límite de invertibilidad. Por tanto, la diferencia estacional podría estar capturando parte de la estacionalidad de forma excesiva, aspecto que se revisa en el análisis de sensibilidad.
+
+Si $\hat\Theta_1$ (`sma1`) se acerca a $-1$ en algún origen, el modelo deja de ser invertible ahí; se reporta y se discute junto con el resultado de $\lambda = -0{,}5$ de la sensibilidad.
+
+# Cobertura empírica
+
+```{r}
+#| label: tbl-cobertura
+#| tbl-cap: "Cobertura empírica de los intervalos de predicción del acumulado. Entre paréntesis, intervalo exacto al 95 % para la proporción."
+tc <- cob |>
+  mutate(modelo = etiquetas_modelo[modelo],
+         c80 = sprintf("%s (%s; %s)", num(cob80, 2), num(lo80, 2), num(hi80, 2)),
+         c95 = sprintf("%s (%s; %s)", num(cob95, 2), num(lo95, 2), num(hi95, 2))) |>
+  select(modelo, h, R, c80, c95)
+kable(tc, col.names = c("Modelo", "h", "R", "Cobertura al 80 %", "Cobertura al 95 %"),
+      align = "lrrrr")
+```
+
+La cobertura empírica (@tbl-cobertura) permite evaluar qué proporción de los valores observados quedó dentro de los intervalos de predicción. Al 95 %, los tres métodos alcanzan una cobertura de 1,00 en ambos horizontes. Al 80 %, el SARIMA con sorteos presenta coberturas de 0,92 y 0,96, mientras que el ETS alcanza 1,00 en ambos horizontes. Estos resultados no muestran subcobertura; sin embargo, algunas coberturas superiores a los niveles nominales pueden indicar intervalos conservadores.
+
+Los resultados deben interpretarse con cautela, ya que solo se utilizan 25 orígenes y los acumulados de orígenes consecutivos se traslapan. Por tanto, la cobertura observada no constituye una garantía sobre el desempeño futuro de los intervalos.
+
+## Contraste con bootstrap de residuos
+
+```{r}
+#| label: tbl-bootstrap
+#| tbl-cap: "Cobertura del SARIMA con innovaciones normales y remuestreadas."
+#| message: false
+#| warning: false
+val_boot <- con_cache("../resultados/val_boot.rds",
+                      correr_validacion(P_base, M = M_BASE, bootstrap = TRUE,
+                                        modelos = "sarima", verbose = FALSE))
+cob_boot <- tabla_cobertura(val_boot$res)
+kable(data.frame(h = cob$h[cob$modelo == "sarima"],
+                 `Normal 80` = cob$cob80[cob$modelo == "sarima"],
+                 `Bootstrap 80` = cob_boot$cob80,
+                 `Normal 95` = cob$cob95[cob$modelo == "sarima"],
+                 `Bootstrap 95` = cob_boot$cob95, check.names = FALSE),
+      digits = 2, row.names = FALSE)
+```
+
+La cobertura de los intervalos del SARIMA es cercana o superior a los niveles nominales en ambos horizontes (@tbl-bootstrap). Para el 80 %, se obtienen coberturas entre 0,92 y 0,96, mientras que para el 95 % estas se sitúan entre 0,96 y 1,00. No se aprecian diferencias sustanciales entre asumir innovaciones normales y utilizar bootstrap. En conjunto, los resultados indican una cobertura adecuada, aunque ligeramente superior a la nominal, lo que sugiere cierto conservadurismo en los intervalos de predicción.
+
+# Prueba de Diebold y Mariano
+
+Pérdida absoluta, $d_T = |e_T^{\text{SARIMA}}| - |e_T^{\text{ref}}|$, $H_0: E(d_T) = 0$ frente a $H_1: E(d_T) < 0$, con la corrección de Harvey, Leybourne y Newbold (1997) para $h$ y $R$ pequeños, contra una $t$ con $R - 1 = 24$ grados de libertad. SARIMA y los dos referentes no son modelos anidados, así que los supuestos de la prueba original se cumplen. Con $R = 25$, la potencia es baja.
+
+```{r}
+#| label: tbl-dm
+#| tbl-cap: "Diebold y Mariano corregida por horizonte. La columna final aplica la regla de decisión del proyecto."
+td <- dmt |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p = valor_p(p), mejora = ifelse(mejora, "Mejora", "No mejora"))
+kable(td, digits = c(0, 0, 0, 3, 3, 2, 2, 0, 0), row.names = FALSE,
+      col.names = c("h", "Referente", "R", "MASE SARIMA", "MASE referente", "Razón",
+                    "DM*", "Valor p", "Decisión"))
+```
+
+La @tbl-dm reporta la prueba de Diebold y Mariano unilateral, con pérdida absoluta y corrección de Harvey, Leybourne y Newbold por horizonte, sobre los 25 orígenes. A 3 meses, el SARIMA con sorteos tiene un error absoluto significativamente menor que el del ETS (DM\* = -2,40; p = 0,0123), con una razón de MASE de 0,78, por lo que según la regla definida mejora a ese referente en ese horizonte. Frente al ingenuo estacional, en cambio, la razón de MASE de 0,67 a 3 meses y de 0,63 a 6 meses no se distingue del ruido muestral al 5% (DM\* = -1,23, p = 0,1156 y DM\* = -1,18, p = 0,1253), de modo que no se encuentra evidencia suficiente de que el SARIMA mejore al ingenuo estacional. A 6 meses frente al ETS, la diferencia es prácticamente nula (DM\* = -0,01; p = 0,4950; razón de MASE de 0,99). Con solo 25 orígenes la prueba tiene poca potencia, de modo que no rechazar la hipótesis nula no constituye evidencia de que los modelos sean igual de precisos; indica únicamente que, con esta muestra, la diferencia observada no se distingue del azar.
+
+```{r}
+#| label: tbl-chequeo-dm
+#| tbl-cap: "Comprobación: valor p propio frente a forecast::dm.test (power = 1)."
+kable(chequeo_dm(res), digits = 4, row.names = FALSE,
+      col.names = c("h", "Referente", "Valor p propio", "Valor p de dm.test"))
+```
+
+## Fragilidad: ¿depende de tres orígenes?
+
+```{r}
+#| label: tbl-fragilidad
+#| tbl-cap: "Se retiran los 3 orígenes en que el SARIMA más gana y se repite la prueba."
+fr <- fragilidad_dm(res, k = 3) |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p_completo = valor_p(p_completo), p_sin_k = valor_p(p_sin_k))
+kable(fr, digits = 3, col.names = c("h", "Referente", "Retirados", "Valor p (completo)",
+                                    "Valor p (sin ellos)", "Razón MASE (completo)",
+                                    "Razón MASE (sin ellos)"))
+```
+
+Para evaluar la robustez de la prueba de Diebold y Mariano (@tbl-fragilidad), se retiraron los tres orígenes en que el SARIMA con sorteos obtiene la mayor ventaja sobre cada referente y se repitió la prueba con los 22 restantes. El único resultado significativo, la mejora al ETS a 3 meses (p = 0,0123), no se sostiene: sin esos tres orígenes el valor p es 0,3719 y la razón de MASE pasa de 0,777 a 0,948, por lo que esa conclusión depende de pocos orígenes y debe considerarse frágil. A 6 meses frente al ETS, la razón de MASE pasa de 0,987 a 1,193, es decir, el empate observado se explica por tres orígenes donde el SARIMA acierta especialmente bien, y en los demás el ETS tiene menor error. Frente al ingenuo estacional, la razón de MASE se mantiene por debajo de 1 en ambos horizontes (0,806 y 0,718), pero la diferencia no es significativa ni con todos los orígenes ni sin los tres más favorables. En conjunto, el SARIMA presenta un menor MASE que el ingenuo estacional en ambos horizontes, pero esta diferencia no es estadísticamente significativa. Frente al ETS, la mejora observada a 3 meses tampoco se mantiene al retirar los tres orígenes más favorables al SARIMA. Por tanto, la evidencia disponible no permite establecer una superioridad consistente del SARIMA frente a los métodos de referencia.
+
+# Análisis de sensibilidad
+
+Se repite la validación completa (mismos 25 orígenes salvo donde se indica) bajo seis configuraciones alternativas de los datos, la ventana y la transformación, y con una especificación alternativa del SARIMA, la de la iteración 4. Se reporta la razón de MASE entre SARIMA y referente, que no depende de la escala del escalador (cambia entre escenarios), y la DM.
+
+| Escenario | Qué cambia |
+|------------------------------------|------------------------------------|
+| `base` | Ventana creciente, $\lambda = 0$ |
+| `ventana_96` | Ventana deslizante de 96 meses |
+| `sin_2020` | Marzo a agosto de 2020 tratados como ausentes en todos los modelos (sin pulsos) |
+| `sin_jul_2025` | Julio de 2025 reemplazado en el entrenamiento por un valor interpolado (SARIMA, ETS e ingenuo); se retiran de la evaluación los pares (origen, h) cuyo acumulado lo incluye |
+| `hasta_abr_26` | Serie hasta abril de 2026 (172 meses), antes del faltante del Quindío; se conservan 25 orígenes (`T` de 142 a 166) |
+| `deflactado` | Serie en pesos constantes de diciembre de 2023 (necesita `../datos/ipc.csv`) |
+| `lambda_m05` | $\lambda = -0{,}5$ en el SARIMA |
+| `estac_det` | M2 de la iteración 4: SARIMA(0,1,1)(1,0,0)$_{12}$ con drift y 11 indicadoras de mes, sin diferencia estacional |
+
+```{r}
+# Cargar la base de IPC DANE
+ipc_ancho <- read_excel("../datos/crudos/anex-IPC-Indices-oct2026.xlsx")
+meses <- c("Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto",
+           "Septiembre","Octubre","Noviembre","Diciembre")
+
+ipc_largo <- ipc_ancho |>
+  pivot_longer(-Mes, names_to = "anio", values_to = "ipc") |>
+  mutate(anio = as.integer(anio),
+         mes  = match(trimws(Mes), meses),
+         ipc  = as.numeric(gsub(",", ".", as.character(ipc)))) |>
+  filter(!is.na(ipc)) |>
+  select(anio, mes, ipc) |>
+  arrange(anio, mes)
+
+stopifnot(!anyNA(ipc_largo$mes))
+write.csv(ipc_largo, "../datos/ipc.csv", row.names = FALSE)
+```
+
+```{r}
+#| label: escenarios
+#| message: false
+#| warning: false
+escenarios <- list(
+  base         = list(),
+  ventana_96   = list(W = 96),
+  sin_2020     = list(excluir = seq(as.Date("2020-03-01"), as.Date("2020-08-01"), by = "month")),
+  sin_jul_2025 = list(excluir = as.Date("2025-07-01"), excluir_sarima = "interpolar"),
+  hasta_abr_26 = list(N = 172),
+  lambda_m05   = list(lambda = -0.5)
+)
+
+# IPC (columnas: anio, mes, ipc), serie empalmada en base dic-2018 = 100.
+# Si el archivo no está, se omite el escenario (y el informe debe decirlo).
+ruta_ipc <- "../datos/ipc.csv"
+if (file.exists(ruta_ipc)) {
+  ipc <- validar_ipc(ruta_ipc, fechas)
+  escenarios$deflactado <- list(deflactar = list(ipc = ipc,
+                                                 base = ipc[fechas == as.Date("2023-12-01")]))
+} else {
+  message("No hay ../datos/ipc.csv: se omite el escenario deflactado.")
+}
+
+# Especificación alternativa: M2 de la iteración 4, sin diferencia estacional
+escenarios$estac_det <- list(estacional = c(1, 0, 0), dummies_mensuales = TRUE, drift = TRUE)
+
+# Un archivo de caché por escenario; los escenarios fallidos no se guardan.
+esc_run <- escenarios[names(escenarios) != "base"]
+sens <- lapply(setNames(names(esc_run), names(esc_run)), function(nm)
+  con_cache(sprintf("../resultados/val_%s.rds", nm),
+            correr_escenarios(esc_run[nm], datos, X_full, M = M_SENS)[[nm]],
+            valido = function(x) is.null(x$error)))
+sens$base <- val                       # el escenario base ya se corrió con M_BASE trayectorias
+sens <- sens[names(escenarios)]
+fallidos <- names(sens)[vapply(sens, escenario_fallido, logical(1))]
+if (length(fallidos)) for (nm in fallidos) message(nm, ": ", sens[[nm]]$error)
+rs <- resumen_sensibilidad(sens)
+```
+
+```{r}
+#| label: tbl-sensibilidad
+#| tbl-cap: "Sensibilidad de la comparación SARIMA frente a cada referente. La última columna marca si la decisión difiere de la del escenario base."
+ts_ <- rs |>
+  mutate(referente = c(snaive = "Ingenuo estacional", ets = "ETS (AICc)")[referente],
+         p = valor_p(p),
+         mejora = ifelse(mejora, "Mejora", "No mejora"),
+         cambia = ifelse(cambia, "Sí", "No")) |>
+  select(escenario, h, referente, R, razon_MASE, p, mejora, cob95_sarima, cambia)
+kable(ts_, digits = c(0, 0, 0, 0, 3, 0, 0, 2, 0), row.names = FALSE,
+      col.names = c("Escenario", "h", "Referente", "R", "Razón MASE", "Valor p",
+                    "Decisión", "Cobertura 95 % SARIMA", "¿Cambia?"))
+```
+
+```{r}
+#| label: resumen-cambios
+#| results: asis
+n_cambia <- sum(rs$cambia)
+cat(sprintf("En %d de %d comparaciones (escenario, horizonte, referente) la decisión difiere de la del escenario base.",
+            n_cambia, nrow(rs)))
+```
+
+```{r}
+#| label: tbl-sesgo
+#| tbl-cap: "Sesgo medio del acumulado, 100 × (real − pronóstico) / real, en pesos corrientes (base) y constantes (deflactado). Un valor positivo indica que el método subestima."
+sesgo <- bind_rows(lapply(c("base", "deflactado"), function(nm)
+  sens[[nm]]$res |>
+    filter(valido) |>
+    group_by(modelo, h) |>
+    summarise(sesgo = 100 * mean((real - pron) / real), .groups = "drop") |>
+    mutate(escenario = nm)))
+sesgo_de <- function(esc, mod, hh) sesgo$sesgo[sesgo$escenario == esc & sesgo$modelo == mod & sesgo$h == hh]
+
+kable(tidyr::pivot_wider(sesgo |> mutate(modelo = etiquetas_modelo[modelo]),
+                         names_from = escenario, values_from = sesgo),
+      digits = 1, row.names = FALSE, col.names = c("Modelo", "h", "Base (%)", "Deflactado (%)"))
+```
+
+Se repitió la validación bajo seis configuraciones alternativas al escenario base (@tbl-sensibilidad): ventana deslizante de 96 meses, marzo a agosto de 2020 tratados como ausentes, julio de 2025 reemplazado por un valor interpolado, serie terminada en abril de 2026, serie deflactada con el IPC a pesos de diciembre de 2023 y, como análisis adicional, $\lambda=-0{,}5$. Como el escalador del MASE cambia entre configuraciones, la comparación se hace con la razón de MASE entre el SARIMA y cada referente y con la prueba de Diebold y Mariano. Al excluir julio de 2025 se retiran de la evaluación los acumulados que lo contienen, por lo que se usan 22 orígenes a 3 meses y 19 a 6 meses.
+
+La comparación con el ingenuo estacional es estable con M6: en ninguna de las siete configuraciones de datos (la base y las seis alternativas) la prueba de Diebold y Mariano rechaza al 5 % (valores $p$ entre 0,0588 y 0,9017), de modo que la decisión es siempre "no mejora". La razón de MASE queda por debajo de 1 en 11 de las 14 comparaciones. En las cinco configuraciones en pesos corrientes con $\lambda=0$ (base, ventana deslizante, 2020 ausente, julio de 2025 y abril de 2026) se mantiene entre 0,52 y 0,83, y los valores $p$ más bajos aparecen al terminar la serie en abril de 2026 ($p=0{,}0588$ a 3 meses y $p=0{,}0765$ a 6 meses). Las excepciones son $\lambda=-0{,}5$, donde el SARIMA queda peor que el ingenuo (razón de 1,19 y 1,44), y la serie deflactada, donde la ventaja prácticamente desaparece (razón de 0,98 a 3 meses y de 1,03 a 6 meses, con $p=0{,}4184$ y $p=0{,}5352$). Esto es coherente con que el ingenuo estacional repite en pesos corrientes la cifra del año anterior sin incorporar la inflación: en la serie nominal subestima en promedio `r num(sesgo_de("base", "snaive", 3), 1)` % a 3 meses y `r num(sesgo_de("base", "snaive", 6), 1)` % a 6 meses, mientras que el sesgo del SARIMA y del ETS no pasa de `r num(max(abs(sesgo$sesgo[sesgo$escenario == "base" & sesgo$modelo != "snaive"])), 1)` puntos porcentuales; en la serie deflactada el sesgo del ingenuo cambia de signo (`r num(sesgo_de("deflactado", "snaive", 3), 1)` % y `r num(sesgo_de("deflactado", "snaive", 6), 1)` %, @tbl-sesgo). El sesgo es un promedio descriptivo sobre orígenes que se traslapan y no se estimó su incertidumbre. Por tanto, la ventaja descriptiva del SARIMA sobre el ingenuo estacional observada en pesos corrientes no debe interpretarse como una ventaja en términos reales.
+
+La comparación con el ETS es menos estable: en las seis configuraciones alternativas de datos, la decisión difiere de la del escenario base en 4 de las 12 comparaciones frente a este referente, y en ninguna de las 12 frente al ingenuo estacional. A 3 meses, la mejora del SARIMA se mantiene en cinco de las siete configuraciones: con ventana deslizante (razón 0,595; $p=0{,}0196$), con julio de 2025 interpolado (razón 0,757; $p=0{,}0374$), al terminar en abril de 2026 (razón 0,628; $p=0{,}0108$) y con la serie deflactada (razón 0,635; $p=0{,}0006$), además del escenario base; desaparece al tratar marzo a agosto de 2020 como ausentes (razón 1,100; $p=0{,}8617$) y con $\lambda=-0{,}5$ (razón 1,359; $p=0{,}8999$). A 6 meses no hay mejora en el escenario base ni en cuatro de las otras seis configuraciones (2020 ausente, julio de 2025, abril de 2026 y $\lambda=-0{,}5$), y aparece con ventana deslizante (razón 0,573; $p=0{,}0137$) y con la serie deflactada (razón 0,708; $p=0{,}0072$). El resultado frente al ETS depende, entonces, del tratamiento de 2020, de la longitud de la ventana, de la transformación y de la deflactación, lo que concuerda con la fragilidad ya observada al retirar tres orígenes. La cobertura al 95 % del SARIMA se mantiene entre 0,92 y 1,00 en todas las configuraciones.
+
+## Especificación alternativa: estacionalidad determinística
+
+```{r}
+#| label: tbl-m2-m6
+#| tbl-cap: "Comparación directa de M2 (iteración 4) con M6 sobre los mismos 25 orígenes. Razón de MASE de M2 frente a M6 y prueba de Diebold y Mariano unilateral corregida por horizonte (alternativa: M2 tiene menor pérdida)."
+stopifnot(!escenario_fallido(sens$estac_det))
+ed <- rs[rs$escenario == "estac_det", ]
+ed_val <- function(ref, hh, col) ed[[col]][ed$referente == ref & ed$h == hh]
+
+cmp_m2 <- bind_rows(sens$estac_det$res |> filter(modelo == "sarima"),
+                    sens$base$res |> filter(modelo == "sarima") |> mutate(modelo = "m6"))
+dm_m2 <- tabla_dm(cmp_m2, referentes = "m6")
+fr_m2 <- fragilidad_dm(sens$estac_det$res, k = 3)
+fr_val <- function(ref, hh, col) fr_m2[[col]][fr_m2$referente == ref & fr_m2$h == hh]
+
+kable(dm_m2 |> select(h, MASE_sarima, MASE_ref, razon_MASE, DM, p) |> mutate(p = valor_p(p)),
+      digits = c(0, 3, 3, 3, 2, 0), row.names = FALSE,
+      col.names = c("h", "MASE M2", "MASE M6", "Razón", "DM*", "Valor p"))
+
+decision_m2 <- function(ref) {
+  m <- ed$mejora[ed$referente == ref]
+  hh <- ed$h[ed$referente == ref]
+  if (!any(m)) "no lo mejora en ningún horizonte"
+  else if (all(m)) "lo mejora en los dos horizontes"
+  else paste0("lo mejora solo a ", hh[m], " meses")
+}
+h_gana <- ed$h[ed$referente == "snaive" & ed$mejora]
+fragil <- length(h_gana) > 0 &&
+  all(vapply(h_gana, function(x) fr_val("snaive", x, "p_sin_k"), numeric(1)) >= 0.05)
+```
+
+M2 es el modelo sin diferencia estacional elegido en la iteración 4, con indicadoras de mes y drift, y se validó con los mismos 25 orígenes y los mismos referentes que M6. Frente al ingenuo estacional, su razón de MASE es `r num(ed_val("snaive", 3, "razon_MASE"), 3)` a 3 meses y `r num(ed_val("snaive", 6, "razon_MASE"), 3)` a 6 meses, con valores p de `r valor_p(ed_val("snaive", 3, "p"))` y `r valor_p(ed_val("snaive", 6, "p"))`; según la regla del proyecto, `r decision_m2("snaive")`. Frente al ETS, `r decision_m2("ets")` (valores p de `r valor_p(ed_val("ets", 3, "p"))` y `r valor_p(ed_val("ets", 6, "p"))`). La cobertura al 95 % de sus intervalos es de `r num(ed_val("snaive", 3, "cob95_sarima"))` a 3 meses y `r num(ed_val("snaive", 6, "cob95_sarima"))` a 6 meses. En la comparación directa (@tbl-m2-m6), M2 tiene `r if (all(dm_m2$razon_MASE < 1)) "un MASE menor que el de M6 en los dos horizontes" else "un MASE que no es menor que el de M6 en todos los horizontes"` (razones de `r num(dm_m2$razon_MASE[1], 3)` y `r num(dm_m2$razon_MASE[2], 3)`), con valores p de `r valor_p(dm_m2$p[1])` a 3 meses y `r valor_p(dm_m2$p[2])` a 6 meses.
+
+Estos resultados se leen con tres cautelas. La primera es la fragilidad: al retirar los tres orígenes en que M2 más gana, el valor p frente al ingenuo pasa de `r valor_p(fr_val("snaive", 3, "p_completo"))` a `r valor_p(fr_val("snaive", 3, "p_sin_k"))` a 3 meses y de `r valor_p(fr_val("snaive", 6, "p_completo"))` a `r valor_p(fr_val("snaive", 6, "p_sin_k"))` a 6 meses, y frente al ETS a 3 meses, de `r valor_p(fr_val("ets", 3, "p_completo"))` a `r valor_p(fr_val("ets", 3, "p_sin_k"))`. La segunda es la multiplicidad: con siete escenarios alternativos, dos horizontes y dos referentes se hacen 28 pruebas adicionales a las del escenario base, y a un nivel del 5 % es esperable que alguna rechace por azar. La tercera es la declarada en la iteración 4: M2 se eligió con el entrenamiento, pero la iteración se abrió después de ver la validación de M6.
+
+En conjunto, con M6 la conclusión de que el SARIMA con sorteos no mejora de forma significativa al ingenuo estacional se mantiene en las seis configuraciones de datos, ventana y transformación. Con estacionalidad determinística, el SARIMA `r if (length(h_gana) == 0) "tampoco mejora al ingenuo de forma significativa" else paste0("llega a mejorar al ingenuo a ", paste(h_gana, collapse = " y "), " meses", if (fragil) ", pero esa mejora no resiste el retiro de los tres orígenes más favorables" else "")`. Frente al ETS, la comparación depende de la configuración. La evidencia sugiere que modelar la estacionalidad como determinística mejora el pronóstico, pero no alcanza para cambiar el método principal; confirmarlo con meses posteriores a junio de 2026, que no se usaron en ninguna decisión, es la continuación natural de este trabajo.
+:::
 
 # Efecto asociado a la interrupción de los sorteos en 2020
 
@@ -1758,7 +1804,8 @@ tabla_sup_n <- data.frame(
                "Errores del acumulado normales (h = 6)",
                "Varianza constante (h = 3)", "Varianza constante (h = 6)"),
   Prueba = c("Ljung-Box, 12 rezagos", "Shapiro-Wilk", "Shapiro-Wilk",
-             "Spearman entre |error| y nivel", "Spearman entre |error| y nivel"),
+             "Spearman entre el error absoluto y el nivel",
+             "Spearman entre el error absoluto y el nivel"),
   Estadistico = c(unname(lb_ing$statistic), unname(sw3$statistic), unname(sw6$statistic),
                   unname(het3$estimate), unname(het6$estimate)),
   Valor_p = c(lb_ing$p.value, sw3$p.value, sw6$p.value, het3$p.value, het6$p.value)
@@ -1774,9 +1821,9 @@ kable(tabla_sup_n, row.names = FALSE, digits = c(0, 0, 2, 0, 0),
       col.names = c("Supuesto", "Prueba", "Estadístico", "Valor p", "Conclusión"))
 ```
 
-El ingenuo estacional equivale a una caminata aleatoria estacional. Su intervalo gaussiano supone que los errores tienen media cero, que son normales y que su varianza es constante. Se estiman con los errores que el ingenuo habría cometido sobre el acumulado en el entrenamiento, `r nrow(e3)` a 3 meses y `r nrow(e6)` a 6, sin los que tocan marzo a agosto de 2020, porque la caída y el rebote de ese año inflarían la varianza. Estos errores se calculan sobre el acumulado y no se suman mes a mes, porque las diferencias estacionales de meses consecutivos están correlacionadas
+El ingenuo estacional equivale a una caminata aleatoria estacional. Su intervalo gaussiano supone que los errores tienen media cero, que son normales y que su varianza es constante. Se estiman con los errores que el ingenuo habría cometido sobre el acumulado en el entrenamiento, `r nrow(e3)` a 3 meses y `r nrow(e6)` a 6, sin los que tocan marzo a agosto de 2020, porque la caída y el rebote de ese año inflarían la varianza. Estos errores se calculan sobre el acumulado y no se suman mes a mes, porque las diferencias estacionales de meses consecutivos están correlacionadas.
 
-Los resultados de las pruebas muestran que no se cumplen todos los supuestos necesarios para justificar plenamente el intervalo gaussiano. En particular, se rechaza la normalidad de los errores acumulados y se encuentra evidencia de que su magnitud está relacionada con el nivel de ventas. Por esta razón, se presenta también un intervalo por bootstrap, que utiliza la distribución empírica de los errores y no exige que estos sigan una distribución normal.
+La @tbl-supuestos-ing muestra que no se cumple ninguno de los supuestos que justifican plenamente el intervalo gaussiano: las diferencias estacionales mensuales están autocorrelacionadas, los errores acumulados no son normales y su magnitud crece con el nivel de las ventas. Por esta razón, se presenta también un intervalo por bootstrap, que utiliza la distribución empírica de los errores y no exige que estos sigan una distribución normal.
 
 Sin embargo, el bootstrap implementado remuestrea errores centrados sin modelar explícitamente los cambios de varianza asociados al nivel de ventas. Por tanto, permite contrastar la aproximación normal con la distribución empírica, pero no resuelve por sí solo el problema de heterocedasticidad. Los dos intervalos deben interpretarse como aproximaciones de la incertidumbre del pronóstico.
 
@@ -1877,215 +1924,186 @@ kable(
 
 ```
 
-El contraste permite observar las diferencias entre los pronósticos acumulados del ingenuo estacional y el SARIMA con sorteos. Aunque el SARIMA puede presentar valores pronosticados y anchos de intervalo diferentes, la prueba de Diebold y Mariano no encontró evidencia estadísticamente significativa de una mejora frente al ingenuo estacional, ni a 3 ni a 6 meses (valores p de 0,1156 y 0,1253, respectivamente). Por tanto, se conserva el ingenuo estacional como modelo principal para el pronóstico, mientras que el SARIMA se presenta como referencia complementaria.
+```{r}
+#| include: false
+err_ing <- res_ing$Pron - res_ing$Real
+err_sar <- tabla_acum$Pron - tabla_acum$Real
+ancho_ing <- res_ing$g95_s - res_ing$g95_i
+ancho_sar <- tabla_acum$g_s - tabla_acum$g_i
+cmp_ancho <- function(i) if (ancho_sar[i] < ancho_ing[i]) "más angosto" else "más ancho"
+```
+
+La @tbl-contraste compara los dos pronósticos del acumulado hechos desde diciembre de 2023. En ese origen el SARIMA quedó más cerca de lo vendido: a 3 meses se equivocó en `r num(abs(err_sar[1]), 0)` millones de pesos, frente a `r num(abs(err_ing[1]), 0)` del ingenuo, y a 6 meses en `r num(abs(err_sar[2]), 0)`, frente a `r num(abs(err_ing[2]), 0)`. El ingenuo subestimó en los dos horizontes, como era de esperar por el crecimiento de las ventas. El intervalo al 95 % del SARIMA es `r cmp_ancho(1)` que el del ingenuo a 3 meses y `r cmp_ancho(2)` a 6 meses.
+
+Es un solo origen y no cambia la decisión. Con los 25 orígenes, la prueba de Diebold y Mariano no encontró una mejora del SARIMA distinguible del ruido muestral frente al ingenuo estacional, ni a 3 ni a 6 meses (valores p de 0,1156 y 0,1253). Por eso el ingenuo se conserva como método principal para el pronóstico y el SARIMA queda como referencia complementaria.
 
 # Pronóstico con fecha de corte y horizonte configurables
 
+El pronóstico se hace con el ingenuo estacional, el método que la validación deja como principal. La fecha de corte y el horizonte se toman de los parámetros del encabezado (`params$fecha_corte` y `params$horizonte`), de modo que actualizar el pronóstico es cambiar esas dos líneas y volver a renderizar. Cada mes se pronostica con las ventas del mismo mes del año anterior, y la incertidumbre se mide con los errores que el método habría cometido antes de la fecha de corte, sin los que tocan marzo a agosto de 2020, igual que en la sección anterior. Como el ingenuo solo mira doce meses atrás, el horizonte admite hasta 12 meses.
+
 ```{r}
-#| label: pronostico-configurable
-#| message: false
-#| warning: false
-
-# 1. Leer y preparar los datos
-base_pronostico <- read.csv("../datos/procesados/base_filtrada.csv")
-
-base_pronostico <- base_pronostico |>
+#| label: tbl-pronostico-configurable
+#| tbl-cap: "Pronóstico mensual con el ingenuo estacional desde la fecha de corte, en millones de pesos corrientes, con intervalos gaussianos al 80 y al 95 %."
+base_pronostico <- read.csv("../datos/procesados/base_filtrada.csv") |>
   mutate(fecha = as.Date(sprintf("%04d-%02d-01", anio, mes))) |>
   arrange(fecha)
 
-# 2. Tomar los parámetros definidos en el YAML
 fecha_corte <- as.Date(params$fecha_corte)
 horizonte <- as.integer(params$horizonte)
 
 stopifnot(
   !is.na(fecha_corte),
-  horizonte > 0,
-  fecha_corte %in% base_pronostico$fecha
+  fecha_corte %in% base_pronostico$fecha,
+  horizonte >= 1, horizonte <= 12
 )
 
-# 3. Seleccionar los datos hasta la fecha de corte
-datos_corte <- base_pronostico |>
-  filter(fecha <= fecha_corte)
+datos_corte <- base_pronostico |> filter(fecha <= fecha_corte)
+y_c <- datos_corte$ventas_mill
+y_c[datos_corte$fecha == as.Date("2020-04-01")] <- 0
+n_c <- length(y_c)
+fechas_futuras <- seq(fecha_corte, by = "month", length.out = horizonte + 1)[-1]
 
-fechas_entrenamiento <- datos_corte$fecha
-y_entrenamiento <- datos_corte$ventas_mill
+# Errores del ingenuo antes del corte, sin los que tocan marzo a agosto de 2020
+afect_c <- datos_corte$fecha >= as.Date("2020-03-01") &
+  datos_corte$fecha <= as.Date("2020-08-01")
+d12_c <- y_c[13:n_c] - y_c[1:(n_c - 12)]
+s12_c <- sd(d12_c[!(afect_c[13:n_c] | afect_c[1:(n_c - 12)])])
 
-# Abril de 2020 se conserva como dato faltante para el SARIMA
-y_entrenamiento[fechas_entrenamiento == as.Date("2020-04-01")] <- NA
-
-# 4. Construir los regresores del entrenamiento
-meses_2020 <- as.Date(c(
-  "2020-03-01", "2020-05-01", "2020-06-01",
-  "2020-07-01", "2020-08-01"
-))
-
-sorteos_entrenamiento <- contar_sorteos(
-  year(fechas_entrenamiento),
-  month(fechas_entrenamiento)
-)
-
-X_entrenamiento <- as.matrix(
-  construir_regresores(
-    fechas_entrenamiento,
-    sorteos_entrenamiento,
-    meses_2020
-  )
-)
-
-# 5. Construir las fechas y regresores futuros
-fechas_futuras <- seq.Date(
-  from = fecha_corte,
-  by = "month",
-  length.out = horizonte + 1
-)[-1]
-
-sorteos_futuros <- contar_sorteos(
-  year(fechas_futuras),
-  month(fechas_futuras)
-)
-
-X_futuro <- as.matrix(
-  construir_regresores(
-    fechas_futuras,
-    sorteos_futuros,
-    meses_2020
-  )
-)
-
-# 6. Conservar los regresores que pueden estimarse con el entrenamiento
-columnas_utiles <- colSums(
-  abs(X_entrenamiento[!is.na(y_entrenamiento), , drop = FALSE])
-) > 0
-
-X_entrenamiento <- X_entrenamiento[, columnas_utiles, drop = FALSE]
-X_futuro <- X_futuro[, columnas_utiles, drop = FALSE]
-
-# 7. Transformar la serie y estimar el modelo M6
-w_entrenamiento <- ts(
-  BoxCox(y_entrenamiento, lambda = 0),
-  start = c(year(fechas_entrenamiento[1]),
-            month(fechas_entrenamiento[1])),
-  frequency = 12
-)
-
-modelo_pronostico <- Arima(
-  w_entrenamiento,
-  order = c(0, 1, 1),
-  seasonal = c(1, 1, 1),
-  xreg = X_entrenamiento,
-  method = "ML"
-)
-
-# 8. Generar el pronóstico
-pronostico_log <- forecast(
-  modelo_pronostico,
-  h = horizonte,
-  xreg = X_futuro,
-  level = c(80, 95)
-)
-
-# 9. Regresar a la escala original
+pron_mes <- y_c[n_c - 12 + seq_len(horizonte)]
 resultados_pronostico <- data.frame(
   fecha = fechas_futuras,
-  pronostico = as.numeric(exp(pronostico_log$mean)),
-  li_80 = as.numeric(exp(pronostico_log$lower[, "80%"])),
-  ls_80 = as.numeric(exp(pronostico_log$upper[, "80%"])),
-  li_95 = as.numeric(exp(pronostico_log$lower[, "95%"])),
-  ls_95 = as.numeric(exp(pronostico_log$upper[, "95%"]))
+  pronostico = pron_mes,
+  li_80 = pron_mes + qnorm(0.10) * s12_c,
+  ls_80 = pron_mes + qnorm(0.90) * s12_c,
+  li_95 = pron_mes + qnorm(0.025) * s12_c,
+  ls_95 = pron_mes + qnorm(0.975) * s12_c
 )
+real_futuro <- base_pronostico$ventas_mill[match(fechas_futuras, base_pronostico$fecha)]
 
-# 10. Mostrar resultados
-knitr::kable(
-  resultados_pronostico,
-  digits = 2,
-  col.names = c(
-    "Fecha", "Pronóstico", "LI 80 %", "LS 80 %",
-    "LI 95 %", "LS 95 %"
-  ),
-  caption = "Pronóstico de ventas nacionales de lotería"
-)
+tabla_pron <- data.frame(Mes = sapply(fechas_futuras, mes_texto), resultados_pronostico[, -1])
+nombres_pron <- c("Mes", "Pronóstico", "LI 80 %", "LS 80 %", "LI 95 %", "LS 95 %")
+if (any(!is.na(real_futuro))) {
+  tabla_pron$Real <- real_futuro
+  nombres_pron <- c(nombres_pron, "Real")
+}
+kable(tabla_pron, digits = 0, row.names = FALSE, format.args = list(big.mark = "."),
+      col.names = nombres_pron)
 ```
 
 ```{r}
-#| label: grafico-pronostico-configurable
-#| fig-cap: "Pronóstico de ventas nacionales hasta el horizonte seleccionado."
+#| label: tbl-acumulado-configurable
+#| tbl-cap: "Pronóstico del acumulado con el ingenuo estacional y renta esperada para salud con la tarifa del 12 %, en millones de pesos corrientes."
+S_c <- as.numeric(stats::filter(y_c, rep(1, horizonte), sides = 1))
+A_c <- as.numeric(stats::filter(as.numeric(afect_c), rep(1, horizonte), sides = 1)) > 0
+t_c <- (horizonte + 12):n_c
+e_acum <- S_c[t_c] - S_c[t_c - 12]
+s_acum <- sd(e_acum[!is.na(e_acum) & !(A_c[t_c] | A_c[t_c - 12])])
+
+pron_acum <- sum(pron_mes)
+acum <- c(pron = pron_acum,
+          li_80 = pron_acum + qnorm(0.10) * s_acum, ls_80 = pron_acum + qnorm(0.90) * s_acum,
+          li_95 = pron_acum + qnorm(0.025) * s_acum, ls_95 = pron_acum + qnorm(0.975) * s_acum)
+
+kable(data.frame(Concepto = c("Ventas acumuladas", "Renta para salud (12 %)"),
+                 rbind(acum, 0.12 * acum)),
+      digits = 0, row.names = FALSE, format.args = list(big.mark = "."),
+      col.names = c("", "Pronóstico", "LI 80 %", "LS 80 %", "LI 95 %", "LS 95 %"))
+```
+
+```{r}
+#| label: fig-pronostico-configurable
+#| fig-cap: "Ventas mensuales nacionales desde 2021 (gris) y pronóstico del ingenuo estacional (morado) con sus intervalos al 80 y al 95 %. La línea discontinua marca la fecha de corte."
 #| fig-width: 10
 #| fig-height: 5
-
 datos_grafico <- datos_corte |>
-  filter(!is.na(ventas_mill))
+  filter(!is.na(ventas_mill), fecha >= as.Date("2021-01-01"))
 
 ggplot() +
-  geom_line(
-    data = datos_grafico,
-    aes(x = fecha, y = ventas_mill),
-    color = "grey40"
-  ) +
-  geom_ribbon(
-    data = resultados_pronostico,
-    aes(x = fecha, ymin = li_95, ymax = ls_95),
-    fill = "plum",
-    alpha = 0.25
-  ) +
-  geom_ribbon(
-    data = resultados_pronostico,
-    aes(x = fecha, ymin = li_80, ymax = ls_80),
-    fill = "purple",
-    alpha = 0.25
-  ) +
-  geom_line(
-    data = resultados_pronostico,
-    aes(x = fecha, y = pronostico),
-    color = "purple",
-    linewidth = 1
-  ) +
-  geom_vline(
-  xintercept = fecha_corte,
-  linetype = "dashed"
-  ) +
-  labs(
-    title = "Pronóstico de ventas de lotería tradicional",
-    subtitle = paste(
-      "Fecha de corte:", format(fecha_corte, "%B de %Y"),
-      "| Horizonte:", horizonte, "meses"
-    ),
-    x = "Fecha",
-    y = "Ventas (millones de pesos)"
-  ) +
+  geom_line(data = datos_grafico, aes(x = fecha, y = ventas_mill), color = "grey40") +
+  geom_ribbon(data = resultados_pronostico, aes(x = fecha, ymin = li_95, ymax = ls_95),
+              fill = "plum", alpha = 0.35) +
+  geom_ribbon(data = resultados_pronostico, aes(x = fecha, ymin = li_80, ymax = ls_80),
+              fill = "purple", alpha = 0.25) +
+  geom_line(data = resultados_pronostico, aes(x = fecha, y = pronostico),
+            color = "purple", linewidth = 1) +
+  geom_point(data = resultados_pronostico, aes(x = fecha, y = pronostico),
+             color = "purple", size = 1.5) +
+  geom_vline(xintercept = fecha_corte, linetype = "dashed") +
+  labs(subtitle = paste0("Fecha de corte: ", mes_texto(fecha_corte),
+                         ". Horizonte: ", horizonte, " meses"),
+       x = "Fecha", y = "Ventas (millones de pesos corrientes)") +
   theme_minimal()
 ```
 
-## Interpretación de los resultados
-
 ```{r}
-# Mes con el pronóstico más alto
-indice_max <- which.max(resultados_pronostico$pronostico)
-
-mes_max <- resultados_pronostico$fecha[indice_max]
-valor_max <- resultados_pronostico$pronostico[indice_max]
-
-# Mes con el pronóstico más bajo
-indice_min <- which.min(resultados_pronostico$pronostico)
-
-mes_min <- resultados_pronostico$fecha[indice_min]
-valor_min <- resultados_pronostico$pronostico[indice_min]
-
-# Función para mostrar los meses en español
-meses <- c(
-  "enero", "febrero", "marzo", "abril", "mayo", "junio",
-  "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
-)
-
-nombre_mes <- function(fecha) {
-  paste(
-    meses[as.integer(format(fecha, "%m"))],
-    format(fecha, "%Y")
-  )
-}
+#| include: false
+i_max <- which.max(resultados_pronostico$pronostico)
+i_min <- which.min(resultados_pronostico$pronostico)
 ```
 
-A partir de la información disponible hasta **`r nombre_mes(fecha_corte)`**, el modelo genera pronósticos para los siguientes **`r horizonte` meses**, comprendidos entre **`r nombre_mes(min(resultados_pronostico$fecha))`** y **`r nombre_mes(max(resultados_pronostico$fecha))`**.
+Con la información disponible hasta `r mes_texto(fecha_corte)`, el ingenuo estacional pronostica las ventas de `r mes_texto(min(fechas_futuras))` a `r mes_texto(max(fechas_futuras))` (@tbl-pronostico-configurable y @fig-pronostico-configurable). El mes más alto es `r mes_texto(fechas_futuras[i_max])`, con `r num(pron_mes[i_max], 0)` millones de pesos, y el más bajo `r mes_texto(fechas_futuras[i_min])`, con `r num(pron_mes[i_min], 0)` millones. El acumulado de los `r horizonte` meses es de `r num(pron_acum, 0)` millones de pesos, con un intervalo al 95 % de `r num(acum[["li_95"]], 0)` a `r num(acum[["ls_95"]], 0)`, y con la tarifa del 12 % la renta esperada para salud es de unos `r num(0.12 * pron_acum, 0)` millones (@tbl-acumulado-configurable). `r if (all(!is.na(real_futuro))) paste0("Como esos meses ya están en la base, se puede comparar: lo vendido fue ", num(sum(real_futuro), 0), " millones, ", if (sum(real_futuro) >= acum[["li_95"]] && sum(real_futuro) <= acum[["ls_95"]]) "dentro" else "fuera", " del intervalo al 95 %", if (any(fechas_futuras %in% as.Date(c("2026-05-01", "2026-06-01")))) ", con la advertencia de que mayo y junio de 2026 no incluyen al Quindío." else ".") else ""`
 
-Al analizar los resultados, se identifica que el mayor pronóstico corresponde a **`r nombre_mes(mes_max)`**, con un valor aproximado de **`r format(round(valor_max, 2), big.mark = ".", decimal.mark = ",")` millones de pesos**. Por su parte, el menor pronóstico se presenta en **`r nombre_mes(mes_min)`**, con aproximadamente **`r format(round(valor_min, 2), big.mark = ".", decimal.mark = ",")` millones de pesos**.
+El ingenuo no incorpora el crecimiento de las ventas ni la inflación. En la validación subestimó el acumulado en promedio `r num(sesgo_de("base", "snaive", 3), 1)` % a 3 meses y `r num(sesgo_de("base", "snaive", 6), 1)` % a 6 meses (@tbl-sesgo), y este pronóstico hereda ese sesgo. Además, el intervalo gaussiano supone errores normales y de varianza constante, supuestos que se rechazaron en la @tbl-supuestos-ing, así que debe leerse como una aproximación de la incertidumbre.
 
-En cuanto a los intervalos de predicción, estos permiten reconocer la incertidumbre asociada a las estimaciones. Su amplitud refleja la variabilidad que puede presentarse en los valores futuros, por lo que los pronósticos deben interpretarse como estimaciones y no como valores exactos de las ventas.
+## Pronóstico por lotería
+
+El acumulado nacional se reparte entre las 14 loterías con la participación de cada una en las ventas de los últimos 12 meses completos antes de la fecha de corte. Se usan solo meses con las 14 loterías, para que un faltante como el del Quindío en mayo y junio de 2026 no reduzca su participación. La renta para salud de cada entidad territorial se obtiene con la tarifa del 12 % de la operación directa.
+
+```{r}
+#| label: tbl-reparto
+#| tbl-cap: "Pronóstico del acumulado por lotería con el ingenuo estacional, en millones de pesos corrientes. El intervalo al 95 % reparte el intervalo nacional. El error de la participación es el error relativo medio de usar la participación de un año para el siguiente."
+lot_mes <- read.csv("../datos/procesados/ventas_por_loteria_mes.csv") |>
+  mutate(fecha = as.Date(sprintf("%04d-%02d-01", anio, mes))) |>
+  filter(fecha <= fecha_corte)
+
+completos <- lot_mes |>
+  group_by(fecha) |>
+  summarise(n = sum(!is.na(ventas) & ventas > 0), .groups = "drop") |>
+  filter(n == 14) |>
+  pull(fecha)
+ultimos_12 <- tail(sort(completos), 12)
+
+part_corte <- lot_mes |>
+  filter(fecha %in% ultimos_12) |>
+  group_by(loteria) |>
+  summarise(ventas = sum(ventas), .groups = "drop") |>
+  mutate(part = ventas / sum(ventas))
+
+# Estabilidad: participación anual en los años con los 12 meses completos
+anios_ok <- lot_mes |>
+  distinct(anio, fecha) |>
+  group_by(anio) |>
+  summarise(ok = n() == 12 & all(fecha %in% completos), .groups = "drop") |>
+  filter(ok) |>
+  pull(anio)
+
+error_part <- lot_mes |>
+  filter(anio %in% anios_ok) |>
+  group_by(anio, loteria) |>
+  summarise(ventas = sum(ventas), .groups = "drop") |>
+  group_by(anio) |>
+  mutate(part = ventas / sum(ventas)) |>
+  group_by(loteria) |>
+  arrange(anio, .by_group = TRUE) |>
+  mutate(ape = abs(part - lag(part)) / part,
+         seguido = anio - lag(anio) == 1) |>
+  summarise(error = 100 * mean(ape[seguido %in% TRUE]), .groups = "drop")
+
+reparto <- part_corte |>
+  left_join(error_part, by = "loteria") |>
+  transmute(Loteria = unname(nombres_loteria[loteria]),
+            part = 100 * part,
+            pron = part / 100 * pron_acum,
+            li_95 = part / 100 * acum[["li_95"]],
+            ls_95 = part / 100 * acum[["ls_95"]],
+            salud = 0.12 * pron,
+            error) |>
+  arrange(desc(part))
+
+kable(reparto, digits = c(0, 1, 0, 0, 0, 0, 1), row.names = FALSE,
+      format.args = list(big.mark = "."),
+      col.names = c("Lotería", "Participación (%)", "Pronóstico", "LI 95 %", "LS 95 %",
+                    "Renta para salud", "Error de la participación (%)"))
+```
+
+La @tbl-reparto muestra que Medellín y Boyacá concentran cerca del `r num(sum(reparto$part[reparto$Loteria %in% c("Medellín", "Boyacá")]), 0)` % del acumulado pronosticado. Las participaciones son estables: usar la de un año para el siguiente produce un error relativo medio que va de `r num(min(reparto$error), 1)` % en `r reparto$Loteria[which.min(reparto$error)]` a `r num(max(reparto$error), 1)` % en `r reparto$Loteria[which.max(reparto$error)]`. Ese error es mayor que el del pronóstico nacional, y el intervalo de cada lotería solo traslada la incertidumbre nacional, sin incluir la de la participación. Por eso, para cada entidad territorial, la incertidumbre real es mayor que la que muestra la tabla, sobre todo en las loterías con participación menos estable.
