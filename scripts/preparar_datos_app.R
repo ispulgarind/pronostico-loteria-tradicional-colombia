@@ -2,6 +2,10 @@
 # Exporta lo que necesita la app Shiny, para que app/ sea autocontenida
 # (shinyapps.io solo sube la carpeta app/, no el resto del proyecto).
 #
+# CÓMO USARLO: abra el proyecto en RStudio, renderice o corra los chunks de
+# qmd/validacion.qmd hasta tener en la sesión los objetos que se verifican abajo
+# y luego ejecute este script con Source (o línea por línea). Detecta sola la carpeta
+# app/, tanto si R está en la raíz del proyecto como si está en qmd/.
 #
 # Genera:
 #   app/datos/serie_app.csv             ventas mensuales observadas (millones de pesos)
@@ -22,11 +26,18 @@ stopifnot(exists("contar_sorteos"))
 
 # Ubicar la carpeta app/ sin depender de dónde esté parado R:
 # funciona si el directorio de trabajo es la raíz del proyecto o la carpeta qmd/.
-DIR_APP <- if (dir.exists("app")) "app" else if (dir.exists("../app")) "../app" else
-  stop("No encuentro la carpeta app/. Fije el directorio de trabajo en la raíz del proyecto ",
-       "con setwd(), o cree la carpeta app/ antes de ejecutar este script.")
-dir_datos <- file.path(DIR_APP, "datos")
+# Ubicar la raíz del proyecto
+DIR_PROYECTO <- if (dir.exists("datos")) {
+  "."
+} else if (dir.exists("../datos")) {
+  ".."
+} else {
+  stop("No encuentro la carpeta datos/.")
+}
+
+dir_datos <- file.path(DIR_PROYECTO, "app", "datos")
 dir.create(dir_datos, recursive = TRUE, showWarnings = FALSE)
+
 cat("Se escribirá en:", normalizePath(dir_datos), "\n")
 
 # 2. Serie observada 
@@ -60,7 +71,31 @@ sesgo <- res |>
   group_by(modelo, h) |>
   summarise(sesgo_pct = 100 * mean((real - pron) / real), .groups = "drop")
 
-saveRDS(list(dm = dmt, metricas = met, cobertura = cob, sesgo = sesgo, sens = rs),
+# Cobertura del intervalo del ingenuo estacional tal como lo construye el informe y la app
+# (gaussiano, con los errores del acumulado en el entrenamiento, sin marzo a agosto de 2020),
+# evaluada en los mismos 25 orígenes de la validación. La cobertura de `cob` para el ingenuo
+# corresponde a otro intervalo (simulación mensual) y no sirve para este.
+env_app <- new.env()
+source(file.path(DIR_PROYECTO, "app", "motor.R"), local = env_app)
+
+origenes <- sort(unique(res$origen))
+cob_ing <- do.call(rbind, lapply(c(3, 6), function(h) {
+  r <- do.call(rbind, lapply(origenes, function(T) {
+    ing  <- env_app$ingenuo_acumulado(datos$y0, datos$fecha, T, h)
+    real <- sum(datos$y0[(T + 1):(T + h)])
+    data.frame(h = h, origen = T, real = real, punto = ing$punto,
+               l80 = ing$l80, u80 = ing$u80, l95 = ing$l95, u95 = ing$u95)
+  }))
+  data.frame(h = h, R = nrow(r),
+             cob80 = mean(r$real >= r$l80 & r$real <= r$u80),
+             cob95 = mean(r$real >= r$l95 & r$real <= r$u95),
+             ancho95_rel = 100 * mean((r$u95 - r$l95) / r$punto))
+}))
+cat("\nCobertura del ingenuo con el intervalo del informe (", length(origenes), " orígenes):\n", sep = "")
+print(cob_ing)
+
+saveRDS(list(dm = dmt, metricas = met, cobertura = cob, sesgo = sesgo, sens = rs,
+             cob_ing = cob_ing),
         file.path(dir_datos, "validacion_base.rds"))
 
 # 5. Resumen para revisar 

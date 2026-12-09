@@ -1,11 +1,14 @@
+# =============================================================================
 # app/R/motor.R
 # Motor de cálculo de la app. Las funciones sim_sarima, sim_ets, sim_snaive e
-# interp_tr 
+# interp_tr son COPIA de funciones/validacion.R (la app debe ser autocontenida
+# para poder desplegarse). Si cambia una allí, cámbiela también aquí.
 # Convención: ventas en millones de pesos corrientes.
+# =============================================================================
 
 H_MAX <- 6
 
-# Copia validacion.R 
+# --- Copia de funciones/validacion.R ------------------------------------------
 
 sim_sarima <- function(P, idx, T, M, bootstrap = FALSE, ytr = NULL) {
   fut <- (T + 1):(T + H_MAX)
@@ -47,6 +50,8 @@ sim_ets <- function(ytr, f1, M, bootstrap = FALSE) {
   list(paths = sims - 1, spec = fit$method)
 }
 
+# (La app ya no usa sim_snaive: el intervalo del ingenuo sale de ingenuo_acumulado(),
+#  más abajo, igual que en el informe. Se deja por coincidir con funciones/validacion.R.)
 sim_snaive <- function(ytr, M) {
   n    <- length(ytr)
   base <- ytr[n + seq_len(H_MAX) - 12]
@@ -61,7 +66,7 @@ interp_tr <- function(y_tr, f1) {
   as.numeric(na.interp(ts(y_tr, start = c(year(f1), month(f1)), frequency = 12)))
 }
 
-# Lo propio de la app
+# --- Lo propio de la app ------------------------------------------------------
 
 # Lee los CSV de app/datos y arma el objeto P que esperan las funciones de arriba.
 cargar_datos_app <- function(dir = "datos") {
@@ -84,7 +89,29 @@ cargar_datos_app <- function(dir = "datos") {
   list(P = P, y_all = y_all, N = N, fechas = reg$fecha)
 }
 
-# Simula los tres modelos con los datos hasta el mes T (índice del mes de corte).
+# Ingenuo estacional del acumulado a h meses con el mismo intervalo del informe:
+# gaussiano, con la desviación estándar de los errores del ingenuo SOBRE EL ACUMULADO
+# en el entrenamiento, S_h(t) - S_h(t-12), sin los que tocan marzo a agosto de 2020.
+# Los errores se calculan sobre el acumulado y no se suman mes a mes, porque las
+# diferencias estacionales de meses consecutivos están correlacionadas.
+# y: ventas con abril de 2020 = 0; fechas: Date del mismo largo; T: mes de corte.
+ingenuo_acumulado <- function(y, fechas, T, h) {
+  yT    <- y[1:T]
+  fT    <- fechas[1:T]
+  afect <- fT >= as.Date("2020-03-01") & fT <= as.Date("2020-08-01")
+  S <- as.numeric(stats::filter(yT, rep(1, h), sides = 1))
+  A <- as.numeric(stats::filter(as.numeric(afect), rep(1, h), sides = 1)) > 0
+  t <- (h + 12):T
+  e <- S[t] - S[t - 12]
+  ok <- !is.na(e) & !(A[t] | A[t - 12])
+  s  <- sd(e[ok])
+  punto <- sum(yT[(T - 12 + 1):(T - 12 + h)])      # lo vendido en los mismos h meses del año anterior
+  list(punto = punto, s = s, n_err = sum(ok),
+       l95 = punto + qnorm(0.025) * s, l80 = punto + qnorm(0.10) * s,
+       u80 = punto + qnorm(0.90) * s,  u95 = punto + qnorm(0.975) * s)
+}
+
+# Simula el SARIMA y el ETS con los datos hasta el mes T (índice del mes de corte).
 # Una sola simulación de 6 meses sirve para los horizontes de 3 y de 6.
 simular_modelos <- function(T, P, M = 1000, paso = function(v, d) NULL) {
   idx <- seq_len(T)
@@ -96,26 +123,29 @@ simular_modelos <- function(T, P, M = 1000, paso = function(v, d) NULL) {
   s <- sim_sarima(P, idx, T, M)
   paso(0.55, "ETS (selección por AICc y simulación)...")
   e <- sim_ets(ytr, f1, M)
-  paso(0.95, "Ingenuo estacional...")
-  n <- sim_snaive(ytr, M)
+  paso(0.95, "Terminando...")
 
   list(T = T, fecha_corte = P$fechas[T],
-       paths = list(sarima = s$paths, ets = e$paths, snaive = n$paths),
-       base_sn = n$base, ets_spec = e$spec)
+       paths = list(sarima = s$paths, ets = e$paths),
+       ets_spec = e$spec)
 }
 
 # Acumulado a h meses: punto e intervalos al 80 y 95 % para cada método.
-resumir_acumulado <- function(sim, h, y_all, N) {
+# SARIMA y ETS: por simulación. Ingenuo: intervalo gaussiano del informe.
+resumir_acumulado <- function(sim, h, y_all, N, fechas) {
   filas <- lapply(names(sim$paths), function(m) {
     tr <- sim$paths[[m]][1:h, , drop = FALSE]
     ok <- colSums(!is.finite(tr)) == 0              # descarta trayectorias con NaN/Inf
     A  <- colSums(tr[, ok, drop = FALSE])
     qs <- quantile(A, c(0.025, 0.10, 0.90, 0.975), names = FALSE)
-    punto <- if (m == "snaive") sum(sim$base_sn[1:h]) else mean(A)
-    data.frame(modelo = m, punto = punto, l95 = qs[1], l80 = qs[2],
+    data.frame(modelo = m, punto = mean(A), l95 = qs[1], l80 = qs[2],
                u80 = qs[3], u95 = qs[4], n_sim = sum(ok))
   })
-  T <- sim$T
+  T   <- sim$T
+  ing <- ingenuo_acumulado(y_all, fechas, T, h)
+  fila_ing <- data.frame(modelo = "snaive", punto = ing$punto, l95 = ing$l95, l80 = ing$l80,
+                         u80 = ing$u80, u95 = ing$u95, n_sim = NA_integer_)
   obs <- if (T + h <= N) sum(y_all[(T + 1):(T + h)]) else NA_real_
-  list(tabla = do.call(rbind, filas), obs = obs)
+  list(tabla = rbind(do.call(rbind, filas), fila_ing), obs = obs,
+       ing = list(s = ing$s, n_err = ing$n_err))
 }

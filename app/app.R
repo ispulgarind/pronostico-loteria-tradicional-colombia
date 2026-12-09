@@ -36,7 +36,7 @@ etiqueta_mes <- function(f) sprintf("%s de %d", meses_es[month(f)], year(f))
 cortes <- D$fechas[D$fechas >= as.Date("2023-12-01") & D$fechas <= D$fechas[D$N]]
 opciones_corte <- setNames(as.character(cortes), etiqueta_mes(cortes))
 
-# Interfaz 
+#  Interfaz 
 ui <- fluidPage(
   titlePanel("Pronóstico de ventas de lotería tradicional: acumulado a 3 y 6 meses"),
   sidebarLayout(
@@ -66,7 +66,7 @@ ui <- fluidPage(
   )
 )
 
-#  Servidor 
+# Servidor 
 server <- function(input, output, session) {
 
   cache <- new.env()     # guarda las simulaciones por fecha de corte
@@ -89,7 +89,7 @@ server <- function(input, output, session) {
   resumen <- reactive({
     s <- sims()
     h <- as.integer(input$h)
-    r <- resumir_acumulado(s, h, D$y_all, D$N)
+    r <- resumir_acumulado(s, h, D$y_all, D$N, D$fechas)
     r$h        <- h
     r$sim      <- s
     r$decision <- decision_horizonte(VAL, h)
@@ -171,10 +171,15 @@ server <- function(input, output, session) {
     obs_txt <- if (!is.na(r$obs))
       paste0(" Línea punteada: acumulado observado (", fmt(r$obs), " millones).") else ""
     tags$small(class = "text-muted",
-      p(paste0("Intervalos por simulación de ", fmt(M_APP), " trayectorias por método, con ",
+      p(paste0("SARIMA y ETS: intervalos por simulación de ", fmt(M_APP), " trayectorias, con ",
                "innovaciones normales y parámetros estimados tomados como verdaderos (no incluyen ",
                "la incertidumbre de estimación). ETS seleccionado por AICc en este corte: ",
                r$sim$ets_spec, ".", obs_txt)),
+      p(paste0("Ingenuo estacional: pronóstico igual a lo vendido en los mismos meses del año anterior; ",
+               "intervalo gaussiano con los errores del ingenuo sobre el acumulado en el entrenamiento (",
+               r$ing$n_err, " errores, sin los que tocan marzo a agosto de 2020). Supone errores normales ",
+               "y de varianza constante, supuestos que la verificación en el entrenamiento no cumple del todo: ",
+               "es una aproximación de la incertidumbre.")),
       p("Derechos de explotación: 12 % del pronóstico, bajo los supuestos de que los ingresos ",
         "brutos equivalen a las ventas y de que la lotería se opera directamente. La cifra es ",
         "nacional: cada secretaría recibe los derechos de su propia lotería, es decir, la ",
